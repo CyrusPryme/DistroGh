@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useState } from 'react'
 import { cn, formatNumber } from '@/lib/utils'
+import { apiFetch } from '@/lib/api/client'
+import { useAsync } from '@/hooks/useAsync'
 
 type HealthData = {
   pg_version?: string
@@ -14,20 +15,11 @@ type HealthData = {
 }
 
 export default function SystemHealthPage() {
-  const [data, setData] = useState<HealthData | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [lastRefresh, setLastRefresh] = useState<Date | null>(null)
-
-  const load = async () => {
-    setLoading(true)
-    try {
-      const res = await fetch('/api/developer/system-health')
-      const json = await res.json()
-      if (json.success) { setData(json.data); setLastRefresh(new Date()) }
-    } catch { /* ignore */ } finally { setLoading(false) }
-  }
-
-  useEffect(() => { load() }, [])
+  const { data, loading, error, reload: load } = useAsync(
+    () => apiFetch<HealthData>('/api/developer/system-health'),
+    []
+  )
+  const lastRefresh = data?.checked_at ? new Date(data.checked_at) : null
 
   const statLabels: Record<string, string> = {
     vendor_count: 'Vendors', product_count: 'Products', sale_count: 'Sales',
@@ -47,9 +39,13 @@ export default function SystemHealthPage() {
         </div>
       </div>
 
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      )}
+
       {loading && !data ? (
         <p className="text-slate-400 text-center py-10">Loading health data…</p>
-      ) : (
+      ) : data ? (
         <>
           {/* DB Connection + Version */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -148,7 +144,7 @@ export default function SystemHealthPage() {
             </div>
           )}
         </>
-      )}
+      ) : null}
     </div>
   )
 }

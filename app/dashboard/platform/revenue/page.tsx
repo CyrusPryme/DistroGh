@@ -1,9 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { cn, formatGHS, formatNumber } from '@/lib/utils'
 import { PageToast } from '@/components/shared/PageToast'
 import { useToast } from '@/hooks/useToast'
+import { apiFetch, apiFetchBody } from '@/lib/api/client'
+import { useAsync } from '@/hooks/useAsync'
 
 type RevenueRow = {
   label: string
@@ -37,13 +39,10 @@ type FeeConfig = {
 }
 
 export default function PlatformRevenuePage() {
-  const [rows, setRows] = useState<RevenueRow[]>([])
-  const [totals, setTotals] = useState<Totals | null>(null)
-  const [configs, setConfigs] = useState<FeeConfig[]>([])
-  const [loading, setLoading] = useState(true)
   const [groupBy, setGroupBy] = useState('month')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
+  const [applied, setApplied] = useState({ groupBy: 'month', dateFrom: '', dateTo: '' })
   const { toast, showToast: showToastMsgFirst, dismissToast } = useToast(4000)
   const [showConfigModal, setShowConfigModal] = useState(false)
   const [savingConfig, setSavingConfig] = useState(false)
@@ -58,33 +57,27 @@ export default function PlatformRevenuePage() {
     [showToastMsgFirst]
   )
 
-  // Stable load — call explicitly on mount and on Apply click
-  const loadRevenue = useCallback(async () => {
-    setLoading(true)
-    try {
-      const params = new URLSearchParams({ group_by: groupBy, limit: '100' })
-      if (dateFrom) params.set('date_from', dateFrom)
-      if (dateTo) params.set('date_to', dateTo)
-      const res = await fetch(`/api/developer/revenue?${params}`)
-      const data = await res.json()
-      if (data.success) { setRows(data.data); setTotals(data.totals) }
-    } catch { /* ignore */ } finally { setLoading(false) }
-  }, [groupBy, dateFrom, dateTo])
+  const { data: revenueBody, loading, error } = useAsync(async () => {
+    const params = new URLSearchParams({ group_by: applied.groupBy, limit: '100' })
+    if (applied.dateFrom) params.set('date_from', applied.dateFrom)
+    if (applied.dateTo) params.set('date_to', applied.dateTo)
+    return apiFetchBody<{ success: true; data: RevenueRow[]; totals: Totals }>(`/api/developer/revenue?${params}`)
+  }, [applied])
+  const rows = revenueBody?.data ?? []
+  const totals = revenueBody?.totals ?? null
 
-  const loadConfigs = useCallback(async () => {
-    const res = await fetch('/api/developer/fee-configs')
-    const data = await res.json()
-    if (data.success) setConfigs(data.data)
-  }, [])
+  const { data: configData, error: configError, reload: reloadConfigs } = useAsync(
+    () => apiFetch<FeeConfig[]>('/api/developer/fee-configs'),
+    []
+  )
+  const configs = configData ?? []
 
-  // Mount only — subsequent loads are triggered by the Apply button
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { loadRevenue(); loadConfigs() }, [])
+  const loadRevenue = () => setApplied({ groupBy, dateFrom, dateTo })
 
   const handleSaveConfig = async () => {
     setSavingConfig(true)
     try {
-      const res = await fetch('/api/developer/fee-configs', {
+      await apiFetch('/api/developer/fee-configs', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...cfgForm,
@@ -96,20 +89,24 @@ export default function PlatformRevenuePage() {
           effective_to: cfgForm.effective_to || null,
         }),
       })
-      const data = await res.json()
-      if (!data.success) { showToast('error', data.error ?? 'Failed'); return }
       showToast('success', 'Fee configuration saved.')
       setShowConfigModal(false)
-      loadConfigs()
-    } catch { showToast('error', 'Network error') } finally { setSavingConfig(false) }
+      reloadConfigs()
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Network error')
+    } finally { setSavingConfig(false) }
   }
 
   const handleToggleConfig = async (cfg: FeeConfig) => {
-    await fetch(`/api/developer/fee-configs/${cfg.id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ is_active: !cfg.is_active }),
-    })
-    loadConfigs()
+    try {
+      await apiFetch(`/api/developer/fee-configs/${cfg.id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_active: !cfg.is_active }),
+      })
+      reloadConfigs()
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Network error')
+    }
   }
 
   const exportCSV = () => {
@@ -143,6 +140,13 @@ export default function PlatformRevenuePage() {
           <button onClick={() => setShowConfigModal(true)} className="btn-primary">+ Fee Config</button>
         </div>
       </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      )}
+      {configError && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{configError}</div>
+      )}
 
       {/* Totals */}
       {totals && (
@@ -195,6 +199,8 @@ export default function PlatformRevenuePage() {
           <tbody className="divide-y divide-slate-100">
             {loading ? (
               <tr><td colSpan={6} className="py-10 text-center text-slate-400">Loading…</td></tr>
+            ) : error && rows.length === 0 ? (
+              <tr><td colSpan={6} className="py-10 text-center text-slate-400">Could not load revenue.</td></tr>
             ) : rows.length === 0 ? (
               <tr><td colSpan={6} className="py-10 text-center text-slate-400">No data for the selected period.</td></tr>
             ) : rows.map((r, i) => (
@@ -224,7 +230,9 @@ export default function PlatformRevenuePage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {configs.length === 0 ? (
+              {configError && configs.length === 0 ? (
+                <tr><td colSpan={7} className="py-8 text-center text-slate-400">Could not load fee configurations.</td></tr>
+              ) : configs.length === 0 ? (
                 <tr><td colSpan={7} className="py-8 text-center text-slate-400">No fee configurations yet.</td></tr>
               ) : configs.map(cfg => (
                 <tr key={cfg.id} className={cn('hover:bg-slate-50', !cfg.is_active && 'opacity-50')}>

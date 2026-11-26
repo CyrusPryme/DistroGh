@@ -1,9 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { PageToast } from '@/components/shared/PageToast'
 import { useToast } from '@/hooks/useToast'
+import { apiFetch } from '@/lib/api/client'
+import { useAsync } from '@/hooks/useAsync'
 
 type DevAccount = {
   user_id: string
@@ -21,9 +23,8 @@ type DevAccount = {
 type ModalMode = 'create' | 'edit' | 'reset_password' | null
 
 export default function DeveloperAccountsPage() {
-  const [accounts, setAccounts] = useState<DevAccount[]>([])
-  const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
+  const [query, setQuery] = useState('')
   const { toast, showToast: showToastMsgFirst, dismissToast } = useToast(4000)
   const [modal, setModal] = useState<ModalMode>(null)
   const [selected, setSelected] = useState<DevAccount | null>(null)
@@ -36,24 +37,16 @@ export default function DeveloperAccountsPage() {
     [showToastMsgFirst]
   )
 
-  // Stable load — accepts query string explicitly so it never recreates on search changes
-  const load = useCallback(async (q: string) => {
-    setLoading(true)
-    try {
-      const res = await fetch(`/api/developer/accounts?search=${encodeURIComponent(q)}`)
-      const data = await res.json()
-      if (data.success) setAccounts(data.data)
-    } catch { /* ignore */ }
-    finally { setLoading(false) }
-  }, []) // stable — no deps
-
-  // Mount
-  useEffect(() => { load('') }, [load])
+  const { data, loading, error, reload } = useAsync(
+    () => apiFetch<DevAccount[]>(`/api/developer/accounts?search=${encodeURIComponent(query)}`),
+    [query]
+  )
+  const accounts = data ?? []
 
   const handleSearch = (v: string) => {
     setSearch(v)
     if (searchTimer.current) clearTimeout(searchTimer.current)
-    searchTimer.current = setTimeout(() => load(v), 400)
+    searchTimer.current = setTimeout(() => setQuery(v), 400)
   }
 
   const openCreate = () => {
@@ -71,16 +64,14 @@ export default function DeveloperAccountsPage() {
   const handleCreate = async () => {
     setSaving(true)
     try {
-      const res = await fetch('/api/developer/accounts', {
+      await apiFetch('/api/developer/accounts', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       })
-      const data = await res.json()
-      if (!data.success) { showToast('error', data.error ?? 'Failed to create account'); return }
       showToast('success', 'Developer account created.')
       setModal(null)
-      load(search)
-    } catch { showToast('error', 'Network error') }
+      reload()
+    } catch (e) { showToast('error', e instanceof Error ? e.message : 'Network error') }
     finally { setSaving(false) }
   }
 
@@ -90,31 +81,27 @@ export default function DeveloperAccountsPage() {
     try {
       const payload: Record<string, unknown> = { first_name: form.first_name, last_name: form.last_name, phone: form.phone, notes: form.notes }
       if (modal === 'reset_password' && form.password) payload.password = form.password
-      const res = await fetch(`/api/developer/accounts/${selected.user_id}`, {
+      await apiFetch(`/api/developer/accounts/${selected.user_id}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
-      const data = await res.json()
-      if (!data.success) { showToast('error', data.error ?? 'Failed to update'); return }
       showToast('success', modal === 'reset_password' ? 'Password reset.' : 'Account updated.')
       setModal(null)
-      load(search)
-    } catch { showToast('error', 'Network error') }
+      reload()
+    } catch (e) { showToast('error', e instanceof Error ? e.message : 'Network error') }
     finally { setSaving(false) }
   }
 
   const handleToggleStatus = async (acc: DevAccount) => {
     const newStatus = acc.status === 'active' ? 'suspended' : 'active'
     try {
-      const res = await fetch(`/api/developer/accounts/${acc.user_id}`, {
+      await apiFetch(`/api/developer/accounts/${acc.user_id}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: newStatus }),
       })
-      const data = await res.json()
-      if (!data.success) { showToast('error', data.error ?? 'Failed'); return }
       showToast('success', `Account ${newStatus}.`)
-      load(search)
-    } catch { showToast('error', 'Network error') }
+      reload()
+    } catch (e) { showToast('error', e instanceof Error ? e.message : 'Network error') }
   }
 
   const fmtDate = (d?: string) => d ? new Date(d).toLocaleString() : '—'
@@ -139,6 +126,10 @@ export default function DeveloperAccountsPage() {
         className="input-base w-full max-w-md"
       />
 
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      )}
+
       {/* Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <table className="w-full text-sm">
@@ -152,6 +143,8 @@ export default function DeveloperAccountsPage() {
           <tbody className="divide-y divide-slate-100">
             {loading ? (
               <tr><td colSpan={7} className="py-10 text-center text-slate-400">Loading…</td></tr>
+            ) : error && accounts.length === 0 ? (
+              <tr><td colSpan={7} className="py-10 text-center text-slate-400">Could not load developer accounts.</td></tr>
             ) : accounts.length === 0 ? (
               <tr><td colSpan={7} className="py-10 text-center text-slate-400">No developer accounts found.</td></tr>
             ) : accounts.map(acc => (

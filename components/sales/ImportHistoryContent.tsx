@@ -8,6 +8,7 @@ import { formatDate, cn } from '@/lib/utils'
 import { PaginationBar, getPageSlice, DEFAULT_PAGE_SIZE } from '@/components/shared/PaginationBar'
 import { usePageSize } from '@/hooks/usePageSize'
 import { PageToast } from '@/components/shared/PageToast'
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 
 type ImportHistoryContentProps = {
   importHref?: string
@@ -25,6 +26,7 @@ export function ImportHistoryContent({
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null)
   const [histPage, setHistPage] = useState(1)
   const [histPageSize, setHistPageSize] = usePageSize('sales-import-history', DEFAULT_PAGE_SIZE)
+  const [pendingDelete, setPendingDelete] = useState<{ batchId: string; rowCount: number } | null>(null)
 
   const loadHistory = async () => {
     setLoading(true)
@@ -43,10 +45,9 @@ export function ImportHistoryContent({
     }
   }
 
-  const handleDelete = async (batchId: string, rowCount: number) => {
-    if (!confirm(`Are you sure? This will permanently remove all ${rowCount} sales from batch ${batchId}.`)) {
-      return
-    }
+  const handleDelete = async () => {
+    if (!pendingDelete) return
+    const { batchId } = pendingDelete
 
     setDeleting(batchId)
     try {
@@ -61,6 +62,7 @@ export function ImportHistoryContent({
       setToast({ msg: e instanceof Error ? e.message : 'Failed to delete batch', type: 'error' })
     } finally {
       setDeleting(null)
+      setPendingDelete(null)
     }
   }
 
@@ -163,7 +165,7 @@ export function ImportHistoryContent({
                     <td className="text-right">
                       <button
                         type="button"
-                        onClick={() => handleDelete(item.import_batch_id, item.row_count)}
+                        onClick={() => setPendingDelete({ batchId: item.import_batch_id, rowCount: item.row_count })}
                         disabled={deleting === item.import_batch_id}
                         className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-red-200 text-red-600 text-sm font-medium hover:bg-red-50 transition-colors disabled:opacity-50"
                       >
@@ -194,6 +196,22 @@ export function ImportHistoryContent({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete this import batch?"
+        description={
+          pendingDelete
+            ? `This permanently removes all ${pendingDelete.rowCount} sales from batch ${pendingDelete.batchId}.`
+            : ''
+        }
+        confirmLabel="Delete batch"
+        destructive
+        busy={deleting !== null}
+        onConfirm={() => void handleDelete()}
+        onClose={() => {
+          if (!deleting) setPendingDelete(null)
+        }}
+      />
     </div>
   )
 }

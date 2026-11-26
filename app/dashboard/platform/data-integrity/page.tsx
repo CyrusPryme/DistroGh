@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useState } from 'react'
 import { cn, formatNumber } from '@/lib/utils'
+import { apiFetch } from '@/lib/api/client'
+import { useAsync } from '@/hooks/useAsync'
 
 type IntegrityIssue = {
   severity: 'error' | 'warn' | 'info'
@@ -64,33 +65,11 @@ const VERDICT_LABEL: Record<IntegrityData['verdict'], string> = {
 }
 
 export default function DataIntegrityPage() {
-  const [data, setData] = useState<IntegrityData | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [lastRefresh, setLastRefresh] = useState<Date | null>(null)
-
-  const load = async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await fetch('/api/developer/system-integrity', { cache: 'no-store' })
-      const json = await res.json()
-      if (json.success) {
-        setData(json.data)
-        setLastRefresh(new Date())
-      } else {
-        setError(json.error ?? 'Failed to load integrity scan')
-      }
-    } catch {
-      setError('Failed to load integrity scan')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    load()
-  }, [])
+  const { data, loading, error, reload: load } = useAsync(
+    () => apiFetch<IntegrityData>('/api/developer/system-integrity'),
+    []
+  )
+  const lastRefresh = data?.checked_at ? new Date(data.checked_at) : null
 
   const errors = data?.issues.filter((i) => i.severity === 'error') ?? []
   const warns = data?.issues.filter((i) => i.severity === 'warn') ?? []

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { format, subDays } from 'date-fns'
 import {
   BarChart,
@@ -33,6 +33,7 @@ import { salesService } from '@/services/sales.service'
 import { returnsService } from '@/services/returns.service'
 import { deliveryService } from '@/services/delivery.service'
 import { useSession } from '@/hooks/useSession'
+import { useAsync } from '@/hooks/useAsync'
 import { formatGHS, formatGHSChartAxis, formatDate, formatSalesPeriod, formatNumber } from '@/lib/utils'
 import { formatDisplayName } from '@/lib/format-display-name'
 import { aggregateSalesToReport, applyReturnDeductions } from '@/lib/report-utils'
@@ -45,8 +46,6 @@ import { ReportSectionCard } from '@/components/reports/ReportSectionCard'
 import { ReportDataTable, ReportTablePager, type TablePageSize } from '@/components/reports/ReportDataTable'
 import { ReportChartCard } from '@/components/reports/ReportChartCard'
 import { ReportEmptyState } from '@/components/reports/ReportEmptyState'
-import type { WeeklyRevenue, ProductPerformance, VendorSalesBreakdown, DashboardKPIs } from '@/types'
-
 const CHART_COLORS = ['#16a34a', '#2563eb', '#7c3aed', '#ea580c', '#0891b2', '#65a30d', '#d97706', '#dc2626']
 
 const REPORT_TYPES: { key: ReportTypeKey; label: string; icon: typeof FileText }[] = [
@@ -65,19 +64,11 @@ export default function ReportsPage() {
   const [customEnd, setCustomEnd] = useState(format(new Date(), 'yyyy-MM-dd'))
   const [reportType, setReportType] = useState<ReportTypeKey>('full')
   const [productPageSize, setProductPageSize] = useState<TablePageSize>(25)
-  const [generatedAt, setGeneratedAt] = useState<Date | null>(null)
-
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [weekly, setWeekly] = useState<WeeklyRevenue[]>([])
-  const [products, setProducts] = useState<ProductPerformance[]>([])
-  const [vendors, setVendors] = useState<VendorSalesBreakdown[]>([])
-  const [kpis, setKpis] = useState<DashboardKPIs | null>(null)
-  const [rangeLabel, setRangeLabel] = useState('')
-  const [transportReport, setTransportReport] = useState<{
-    total: number
-    bySupermarket: { supermarket_id: string; supermarket_name: string; total_transport_cost: number; run_count: number }[]
-  } | null>(null)
+  const [rangeError, setRangeError] = useState<string | null>(null)
+  const [applied, setApplied] = useState(() => {
+    const range = resolveReportDateRange('all_time', '', '')
+    return { start: range.start, end: range.end }
+  })
 
   const resolvedRange = useMemo(
     () => resolveReportDateRange(datePreset, customStart, customEnd),
@@ -89,39 +80,45 @@ export default function ReportsPage() {
       ? `${resolvedRange.start} — ${resolvedRange.end}`
       : undefined
 
-  const loadReport = useCallback(async () => {
-    const { start, end } = resolveReportDateRange(datePreset, customStart, customEnd)
-    if (!start || !end) {
-      setError('Please select a valid date range.')
+  const { data: report, loading, error: fetchError } = useAsync(async () => {
+    const { start, end } = applied
+    if (!start || !end) throw new Error('Please select a valid date range.')
+    const [sales, returns, transport] = await Promise.all([
+      salesService.getSalesInDateRange(start, end),
+      returnsService.getInDateRange(start, end),
+      deliveryService.getTransportCostReport(start, end),
+    ])
+    const aggregated = aggregateSalesToReport(sales)
+    const withDeductions = applyReturnDeductions(aggregated, returns)
+    return {
+      weekly: withDeductions.weekly,
+      products: withDeductions.products,
+      vendors: withDeductions.vendors,
+      kpis: withDeductions.kpis,
+      transport,
+      rangeLabel: `${formatDate(start)} – ${formatDate(end)}`,
+      generatedAt: new Date().toISOString(),
+    }
+  }, [applied])
+
+  const loadReport = () => {
+    const next = resolveReportDateRange(datePreset, customStart, customEnd)
+    if (!next.start || !next.end) {
+      setRangeError('Please select a valid date range.')
       return
     }
-    setLoading(true)
-    setError(null)
-    try {
-      const [sales, returns, transport] = await Promise.all([
-        salesService.getSalesInDateRange(start, end),
-        returnsService.getInDateRange(start, end),
-        deliveryService.getTransportCostReport(start, end),
-      ])
-      const aggregated = aggregateSalesToReport(sales)
-      const withDeductions = applyReturnDeductions(aggregated, returns)
-      setWeekly(withDeductions.weekly)
-      setProducts(withDeductions.products)
-      setVendors(withDeductions.vendors)
-      setKpis(withDeductions.kpis)
-      setTransportReport(transport)
-      setRangeLabel(`${formatDate(start)} – ${formatDate(end)}`)
-      setGeneratedAt(new Date())
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to load report')
-    } finally {
-      setLoading(false)
-    }
-  }, [datePreset, customStart, customEnd])
+    setRangeError(null)
+    setApplied({ start: next.start, end: next.end })
+  }
 
-  useEffect(() => {
-    loadReport()
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps -- initial load only
+  const error = rangeError || fetchError
+  const weekly = report?.weekly ?? []
+  const products = useMemo(() => report?.products ?? [], [report])
+  const vendors = report?.vendors ?? []
+  const kpis = report?.kpis ?? null
+  const rangeLabel = report?.rangeLabel ?? ''
+  const transportReport = report?.transport ?? null
+  const generatedAt = report?.generatedAt ? new Date(report.generatedAt) : null
 
   const handlePrint = () => printReport('report-print-area')
 

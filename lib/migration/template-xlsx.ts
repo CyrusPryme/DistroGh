@@ -463,12 +463,13 @@ function buildInstructionsSheet(
     ['Optional columns:', optional],
     [''],
     ['How to use:'],
-    ['1. Fill rows on the "Data" sheet (row 2 is an example — replace or add below).'],
+    ['1. Fill rows on the "Data" sheet. Row 2 (grey italics) is only an example but WILL be imported if left in — overwrite it with your first real record or delete the row.'],
     ['2. Use dropdowns where provided (momo_network, status, vendor_name, product_name, reason, etc.).'],
     ['3. Date columns accept any past date — click the cell for Excel\'s date picker, or type YYYY-MM-DD or DD/MM/YYYY.'],
     ['4. Ghana phones: exactly 10 digits starting with 0 (e.g. 0243222222).'],
     ['5. Required columns are marked with * in the header.'],
     ['6. Save as .xlsx and upload in Data Management → Historical Migrations.'],
+    [`7. Dropdowns and cell checks cover rows 2–${LAST_DATA_ROW}. Rows below that still import, but Excel will not check them — the system validates every row on upload.`],
     ...(templateHasColumn(template, VENDOR_NAME_COLUMNS)
       ? [[`Vendor dropdown lists ${options?.vendorNames?.length ?? 0} vendor(s) from the system at download time — re-download after changes.`]]
       : []),

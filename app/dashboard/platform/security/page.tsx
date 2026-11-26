@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { cn } from '@/lib/utils'
+import { apiFetch } from '@/lib/api/client'
 import { useAsync } from '@/hooks/useAsync'
 
 type SecurityEvent = {
@@ -55,12 +56,10 @@ const ACTION_COLORS: Record<string, string> = {
 export default function SecurityCenterPage() {
   const [hours, setHours] = useState(72)
 
-  const { data, loading, reload: load } = useAsync(async () => {
-    const res = await fetch(`/api/developer/security?hours=${hours}`)
-    const json = await res.json()
-    if (!json.success) throw new Error(json.error || 'Failed to load security data')
-    return json.data as SecurityData
-  }, [hours])
+  const { data, loading, error, reload: load } = useAsync(
+    () => apiFetch<SecurityData>(`/api/developer/security?hours=${hours}`),
+    [hours]
+  )
 
   const fmtDate = (d: string) => new Date(d).toLocaleString()
   const maxEvents = data?.ip_activity.reduce((m, e) => Math.max(m, e.event_count), 1) ?? 1
@@ -82,6 +81,10 @@ export default function SecurityCenterPage() {
           <button onClick={() => load()} disabled={loading} className="btn-secondary">{loading ? '…' : 'Refresh'}</button>
         </div>
       </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      )}
 
       {loading && !data ? (
         <p className="text-slate-400 text-center py-10">Loading security data…</p>

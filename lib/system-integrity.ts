@@ -71,6 +71,7 @@ export async function runSystemIntegrityScan(pool: Pool): Promise<SystemIntegrit
     failedJobs,
     orphanSales,
     orphanIntakes,
+    fdaCerts,
     countsRows,
   ] = await Promise.all([
     spintexId ? loadStockChainProducts(pool, spintexId) : Promise.resolve(null),
@@ -138,6 +139,20 @@ export async function runSystemIntegrityScan(pool: Pool): Promise<SystemIntegrit
       `SELECT COUNT(*)::int c FROM intakes i
        LEFT JOIN products p ON p.id = i.product_id AND p.deleted_at IS NULL
        WHERE i.deleted_at IS NULL AND p.id IS NULL`
+    ),
+
+    // ─── FDA / facility certificates on vendors who can still trade ───
+    pool.query<{ expired: number; expiring: number }>(
+      `SELECT
+         COUNT(*) FILTER (WHERE facility_expiry_date < CURRENT_DATE)::int AS expired,
+         COUNT(*) FILTER (
+           WHERE facility_expiry_date >= CURRENT_DATE
+             AND facility_expiry_date <= CURRENT_DATE + INTERVAL '30 days'
+         )::int AS expiring
+       FROM vendors
+       WHERE deleted_at IS NULL
+         AND status = 'active'
+         AND facility_expiry_date IS NOT NULL`
     ),
 
     // ─── Operational counts ───
@@ -229,6 +244,26 @@ export async function runSystemIntegrityScan(pool: Pool): Promise<SystemIntegrit
   if (orphanIntakes.rows[0].c > 0) {
     report('error', 'data', 'Intakes referencing missing/deleted products', orphanIntakes.rows[0].c)
   }
+
+  const expiredCerts = fdaCerts.rows[0]?.expired ?? 0
+  const expiringCerts = fdaCerts.rows[0]?.expiring ?? 0
+  if (expiredCerts > 0) {
+    report(
+      'error',
+      'compliance',
+      'Active vendors with an expired FDA facility certificate — visible on the Vendors list',
+      expiredCerts
+    )
+  } else report('info', 'compliance', 'No active vendor has an expired FDA facility certificate')
+
+  if (expiringCerts > 0) {
+    report(
+      'warn',
+      'compliance',
+      'Active vendors whose FDA facility certificate expires within 30 days',
+      expiringCerts
+    )
+  } else report('info', 'compliance', 'No active vendor facility certificate expires within 30 days')
 
   const errors = issues.filter((i) => i.severity === 'error')
   const warns = issues.filter((i) => i.severity === 'warn')

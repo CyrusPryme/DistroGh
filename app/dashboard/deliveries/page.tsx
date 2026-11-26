@@ -32,6 +32,7 @@ import {
 import { PaginationBar, getPageSlice, DEFAULT_PAGE_SIZE } from '@/components/shared/PaginationBar'
 import { DataTableShell } from '@/components/shared/DataTableShell'
 import { usePageSize } from '@/hooks/usePageSize'
+import { useAsync } from '@/hooks/useAsync'
 import { FormModal, FormModalBody, FormModalFooter } from '@/components/shared/FormModal'
 import { PageToast } from '@/components/shared/PageToast'
 import { PageHeader } from '@/components/shared/PageHeader'
@@ -299,19 +300,38 @@ function EditableVendorChargeSplit({
 
 function DeliveriesContent() {
   const searchParams = useSearchParams()
-  const [runs, setRuns] = useState<DeliveryRun[]>([])
-  const [stock, setStock] = useState<{ product_id: string; product_name: string; on_hand: number }[]>([])
-  const [supermarkets, setSupermarkets] = useState<Supermarket[]>([])
-  const [products, setProducts] = useState<Product[]>([])
-  const [vendors, setVendors] = useState<Vendor[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [modalOpen, setModalOpen] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
   const [filterSupermarket, setFilterSupermarket] = useState(searchParams?.get('supermarket_id') ?? '')
   const [filterVendor, setFilterVendor] = useState(searchParams?.get('vendor_id') ?? '')
   const [filterFrom, setFilterFrom] = useState('')
   const [filterTo, setFilterTo] = useState('')
+  const { data, loading, error, reload: refreshDeliveries } = useAsync(async () => {
+    const [runs, stockRows, supermarkets, products, vendors] = await Promise.all([
+      deliveryService.getAllRuns({
+        supermarket_id: filterSupermarket || undefined,
+        vendor_id: filterVendor || undefined,
+        from: filterFrom || undefined,
+        to: filterTo || undefined,
+      }),
+      intakeService.getStockByProduct(),
+      supermarketService.getAll(),
+      productService.getAll(),
+      vendorService.getAll(),
+    ])
+    return {
+      runs,
+      stock: stockRows.map((x) => ({ product_id: x.product_id, product_name: x.product_name, on_hand: x.on_hand })),
+      supermarkets,
+      products,
+      vendors,
+    }
+  }, [filterSupermarket, filterVendor, filterFrom, filterTo])
+  const runs = useMemo(() => data?.runs ?? [], [data])
+  const stock = useMemo(() => data?.stock ?? [], [data])
+  const supermarkets = data?.supermarkets ?? []
+  const products = useMemo(() => data?.products ?? [], [data])
+  const vendors = useMemo(() => data?.vendors ?? [], [data])
+  const [modalOpen, setModalOpen] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null)
   const [createModalError, setCreateModalError] = useState<string | null>(null)
   const [confirmModalError, setConfirmModalError] = useState<string | null>(null)
@@ -349,44 +369,6 @@ function DeliveriesContent() {
     notes: '',
     items: [{ product_id: '', quantity_delivered: 1 }],
   })
-
-  const loadRuns = useCallback(async () => {
-    const r = await deliveryService.getAllRuns({
-      supermarket_id: filterSupermarket || undefined,
-      vendor_id: filterVendor || undefined,
-      from: filterFrom || undefined,
-      to: filterTo || undefined,
-    })
-    setRuns(r)
-  }, [filterSupermarket, filterVendor, filterFrom, filterTo])
-
-  const loadReferenceData = useCallback(async () => {
-    const [stockRows, s, p, v] = await Promise.all([
-      intakeService.getStockByProduct(),
-      supermarketService.getAll(),
-      productService.getAll(),
-      vendorService.getAll(),
-    ])
-    setStock(stockRows.map((x) => ({ product_id: x.product_id, product_name: x.product_name, on_hand: x.on_hand })))
-    setSupermarkets(s)
-    setProducts(p)
-    setVendors(v)
-  }, [])
-
-  const refreshDeliveries = useCallback(async () => {
-    try {
-      await Promise.all([loadRuns(), loadReferenceData()])
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to load data')
-    } finally {
-      setLoading(false)
-    }
-  }, [loadRuns, loadReferenceData])
-
-  useEffect(() => {
-    setLoading(true)
-    refreshDeliveries()
-  }, [refreshDeliveries])
 
   useEffect(() => {
     return () => {
@@ -856,7 +838,7 @@ function DeliveriesContent() {
           </div>
         )}
 
-        {loading ? (
+        {loading && !data ? (
           <div className="data-card flex items-center justify-center py-16">
             <Loader2 className="w-8 h-8 text-emerald-500 animate-spin" />
           </div>

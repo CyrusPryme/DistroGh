@@ -1,9 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { cn, formatGHS } from '@/lib/utils'
 import { PageToast } from '@/components/shared/PageToast'
 import { useToast } from '@/hooks/useToast'
+import { apiFetch } from '@/lib/api/client'
+import { useAsync } from '@/hooks/useAsync'
 
 type ReconRun = {
   id: string
@@ -41,8 +43,11 @@ const STATUS_LABEL: Record<string, string> = {
 }
 
 export default function ReconciliationPage() {
-  const [runs, setRuns] = useState<ReconRun[]>([])
-  const [loading, setLoading] = useState(true)
+  const { data, loading, error, reload: loadRuns } = useAsync(
+    () => apiFetch<ReconRun[]>('/api/developer/reconciliation?limit=50'),
+    []
+  )
+  const runs = data ?? []
   const [running, setRunning] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
   const { toast, showToast: showToastMsgFirst, dismissToast } = useToast(4000)
@@ -53,36 +58,25 @@ export default function ReconciliationPage() {
     [showToastMsgFirst]
   )
 
-  const loadRuns = async () => {
-    setLoading(true)
-    try {
-      const res = await fetch('/api/developer/reconciliation?limit=50')
-      const data = await res.json()
-      if (data.success) setRuns(data.data)
-    } catch { /* ignore */ } finally { setLoading(false) }
-  }
-
-  useEffect(() => { loadRuns() }, [])
-
   const handleRun = async () => {
     if (!form.period_start || !form.period_end) { showToast('error', 'Set both start and end dates.'); return }
     setRunning(true)
     try {
-      const res = await fetch('/api/developer/reconciliation/run', {
+      const result = await apiFetch<{ status: string }>('/api/developer/reconciliation/run', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       })
-      const data = await res.json()
-      if (!data.success) { showToast('error', data.error ?? 'Failed'); return }
       showToast(
         'success',
-        data.data.status === 'no_activity'
+        result.status === 'no_activity'
           ? 'Reconciliation complete: no sales activity in this period — nothing to check.'
-          : `Reconciliation complete: ${data.data.status}.`
+          : `Reconciliation complete: ${result.status}.`
       )
       setForm(f => ({ ...f, notes: '' }))
       loadRuns()
-    } catch { showToast('error', 'Network error') } finally { setRunning(false) }
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Network error')
+    } finally { setRunning(false) }
   }
 
   const fmt = (n?: number | null) => (n != null ? formatGHS(Number(n)) : '—')
@@ -104,6 +98,10 @@ export default function ReconciliationPage() {
         <h1 className="text-xl font-bold text-slate-900">Reconciliation</h1>
         <p className="text-sm text-slate-500 mt-0.5">Verify all money movements and detect discrepancies</p>
       </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      )}
 
       {/* Formula */}
       <div className="bg-violet-50 border border-violet-200 rounded-xl p-4 text-sm text-violet-800 space-y-2">
@@ -160,6 +158,8 @@ export default function ReconciliationPage() {
         <div className="space-y-3">
           {loading ? (
             <p className="text-slate-400 text-sm text-center py-8">Loading…</p>
+          ) : error && runs.length === 0 ? (
+            <p className="text-slate-400 text-sm text-center py-8">Could not load reconciliation history.</p>
           ) : runs.length === 0 ? (
             <p className="text-slate-400 text-sm text-center py-8">No reconciliation runs yet.</p>
           ) : runs.map(run => (

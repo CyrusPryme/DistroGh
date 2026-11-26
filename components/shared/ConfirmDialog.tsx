@@ -70,7 +70,7 @@ export function ConfirmDialog({
             <h2 id="confirm-dialog-title" className="font-display font-semibold text-slate-900">
               {title}
             </h2>
-            <p id="confirm-dialog-desc" className="mt-1 text-sm text-slate-500 leading-relaxed">
+            <p id="confirm-dialog-desc" className="mt-1 text-sm text-slate-500 leading-relaxed whitespace-pre-line">
               {description}
             </p>
           </div>

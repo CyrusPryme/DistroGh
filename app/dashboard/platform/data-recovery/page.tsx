@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { PageToast } from '@/components/shared/PageToast'
 import { useToast } from '@/hooks/useToast'
+import { apiFetch, apiFetchBody } from '@/lib/api/client'
 import { useAsync } from '@/hooks/useAsync'
 
 type DeletedRecord = { id: string; label: string; deleted_at: string }
@@ -18,13 +19,13 @@ export default function DataRecoveryPage() {
     [showToastMsgFirst]
   )
 
-  const { data, loading, setData } = useAsync(async () => {
-    const res = await fetch(`/api/developer/data-recovery?table=${activeTable}`)
-    const json = await res.json()
-    if (!json.success) return { records: [] as DeletedRecord[], tables: [] as TableMeta[] }
+  const { data, loading, error, setData } = useAsync(async () => {
+    const json = await apiFetchBody<{ success: true; data: DeletedRecord[]; available_tables?: TableMeta[] }>(
+      `/api/developer/data-recovery?table=${activeTable}`
+    )
     return {
-      records: json.data as DeletedRecord[],
-      tables: (json.available_tables ?? []) as TableMeta[],
+      records: json.data,
+      tables: json.available_tables ?? [],
     }
   }, [activeTable])
   const records = data?.records ?? []
@@ -33,15 +34,15 @@ export default function DataRecoveryPage() {
   const handleRestore = async (id: string) => {
     setRestoring(id)
     try {
-      const res = await fetch('/api/developer/data-recovery/restore', {
+      await apiFetch('/api/developer/data-recovery/restore', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ table: activeTable, id }),
       })
-      const data = await res.json()
-      if (!data.success) { showToast('error', data.error ?? 'Failed to restore'); return }
       showToast('success', 'Record restored successfully.')
       setData(prev => (prev ? { ...prev, records: prev.records.filter(r => r.id !== id) } : prev))
-    } catch { showToast('error', 'Network error') } finally { setRestoring(null) }
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Network error')
+    } finally { setRestoring(null) }
   }
 
   const fmtDate = (d: string) => new Date(d).toLocaleString()
@@ -54,6 +55,10 @@ export default function DataRecoveryPage() {
         <h1 className="text-xl font-bold text-slate-900">Data Recovery</h1>
         <p className="text-sm text-slate-500 mt-0.5">Restore soft-deleted records from the recovery bin</p>
       </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      )}
 
       {/* Warning banner */}
       <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800">
@@ -88,6 +93,8 @@ export default function DataRecoveryPage() {
           <tbody className="divide-y divide-slate-100">
             {loading ? (
               <tr><td colSpan={3} className="py-10 text-center text-slate-400">Loading…</td></tr>
+            ) : error && records.length === 0 ? (
+              <tr><td colSpan={3} className="py-10 text-center text-slate-400">Could not load deleted records.</td></tr>
             ) : records.length === 0 ? (
               <tr><td colSpan={3} className="py-10 text-center text-slate-400">No deleted records in this category.</td></tr>
             ) : records.map(rec => (

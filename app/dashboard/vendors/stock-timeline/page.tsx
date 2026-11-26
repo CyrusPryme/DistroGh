@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState, Suspense } from 'react'
+import { useMemo, useState, Suspense } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { AlertCircle, AlertTriangle, CalendarRange, Loader2 } from 'lucide-react'
@@ -17,8 +17,8 @@ import { vendorService } from '@/services/vendor.service'
 import { productService } from '@/services/product.service'
 import { vendorStockTimelineService } from '@/services/vendor-stock-timeline.service'
 import type { StockTimelineEvent } from '@/lib/vendor-stock-timeline'
-import type { Vendor, Product } from '@/types'
 import { useSession } from '@/hooks/useSession'
+import { useAsync } from '@/hooks/useAsync'
 
 const KIND_LABEL: Record<StockTimelineEvent['kind'], string> = {
   intake: 'Received',
@@ -38,80 +38,43 @@ function VendorStockTimelineContent() {
   useSession({ redirectVendorFromAdmin: true })
   const searchParams = useSearchParams()
 
-  const [vendors, setVendors] = useState<Vendor[]>([])
   const [vendorId, setVendorId] = useState(() => searchParams.get('vendor_id') ?? '')
-  const [products, setProducts] = useState<Product[]>([])
   const [productId, setProductId] = useState(() => searchParams.get('product_id') ?? '')
   const [preset, setPreset] = useState<DashboardDatePreset>('all_time')
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [events, setEvents] = useState<StockTimelineEvent[]>([])
-  const [summary, setSummary] = useState<{
-    received: number
-    delivered: number
-    sold: number
-    returns: number
-    warehouse_on_hand: number
-    warehouse_gap: number
-    delivery_minus_sold_plus_returns: number
-  } | null>(null)
-  const [productLabel, setProductLabel] = useState('')
 
   const range = useMemo(
     () => resolveDashboardDateRange(preset, customFrom, customTo),
     [preset, customFrom, customTo]
   )
 
-  useEffect(() => {
-    vendorService
-      .getAll()
-      .then((v) => setVendors(v.filter((x) => !x.deleted_at)))
-      .catch(() => setVendors([]))
+  const { data: vendorRows, error: vendorError } = useAsync(async () => {
+    const rows = await vendorService.getAll()
+    return rows.filter((vendor) => !vendor.deleted_at)
   }, [])
+  const vendors = vendorRows ?? []
 
-  useEffect(() => {
-    if (!vendorId) {
-      setProducts([])
-      setProductId('')
-      return
-    }
-    productService
-      .getByVendor(vendorId)
-      .then(setProducts)
-      .catch(() => setProducts([]))
-  }, [vendorId])
+  const { data: productRows, error: productError } = useAsync(
+    () => productService.getByVendor(vendorId),
+    [vendorId],
+    { enabled: !!vendorId }
+  )
+  const products = vendorId ? (productRows ?? []) : []
 
-  const load = useCallback(async () => {
-    if (!productId) {
-      setEvents([])
-      setSummary(null)
-      return
-    }
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await vendorStockTimelineService.get({
-        productId,
-        from: range.from || undefined,
-        to: range.to || undefined,
-      })
-      setEvents(res.events)
-      setSummary(res.summary)
-      setProductLabel(`${res.vendor_name} — ${res.product_name}`)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load timeline')
-      setEvents([])
-      setSummary(null)
-    } finally {
-      setLoading(false)
-    }
-  }, [productId, range.from, range.to])
-
-  useEffect(() => {
-    load()
-  }, [load])
+  const { data: timeline, loading, error: timelineError } = useAsync(
+    () => vendorStockTimelineService.get({
+      productId,
+      from: range.from || undefined,
+      to: range.to || undefined,
+    }),
+    [productId, range.from, range.to],
+    { enabled: !!productId }
+  )
+  const events = productId ? (timeline?.events ?? []) : []
+  const summary = productId ? (timeline?.summary ?? null) : null
+  const productLabel = productId && timeline ? `${timeline.vendor_name} — ${timeline.product_name}` : ''
+  const error = (productId ? timelineError : null) || vendorError || (vendorId ? productError : null)
 
   const columns: DashboardColumn<StockTimelineEvent>[] = useMemo(
     () => [

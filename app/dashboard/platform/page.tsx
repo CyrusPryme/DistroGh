@@ -1,6 +1,5 @@
 'use client'
 
-import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import {
   LayoutDashboard, Crown, BadgeDollarSign, Scale, ClipboardList,
@@ -8,6 +7,8 @@ import {
 } from 'lucide-react'
 import { cn, formatGHS } from '@/lib/utils'
 import { PageHeader } from '@/components/shared/PageHeader'
+import { apiFetch, apiFetchBody } from '@/lib/api/client'
+import { useAsync } from '@/hooks/useAsync'
 
 type PlatformStats = {
   vendor_count: number
@@ -45,36 +46,24 @@ const NAV_CARDS = [
 ]
 
 export default function PlatformDashboardPage() {
-  const [stats, setStats] = useState<PlatformStats | null>(null)
-  const [revenue, setRevenue] = useState<RevenueStats | null>(null)
-  const [recon, setRecon] = useState<ReconSummary[]>([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    const loadAll = async () => {
-      try {
-        const [healthRes, revRes, reconRes] = await Promise.all([
-          fetch('/api/developer/system-health').then(r => r.json()),
-          fetch('/api/developer/revenue?group_by=month&limit=1').then(r => r.json()),
-          fetch('/api/developer/reconciliation?limit=20').then(r => r.json()),
-        ])
-        if (healthRes.success) setStats(healthRes.data.platform_stats)
-        if (revRes.success) setRevenue(revRes.totals)
-        if (reconRes.success) {
-          const statusCounts: Record<string, number> = {}
-          for (const r of reconRes.data) {
-            statusCounts[r.status] = (statusCounts[r.status] ?? 0) + 1
-          }
-          setRecon(Object.entries(statusCounts).map(([status, count]) => ({ status, count })))
-        }
-      } catch {
-        // non-fatal
-      } finally {
-        setLoading(false)
-      }
+  const { data, loading, error } = useAsync(async () => {
+    const [health, revenueBody, runs] = await Promise.all([
+      apiFetch<{ platform_stats: PlatformStats }>('/api/developer/system-health'),
+      apiFetchBody<{ success: true; totals: RevenueStats }>('/api/developer/revenue?group_by=month&limit=1'),
+      apiFetch<Array<{ status: string }>>('/api/developer/reconciliation?limit=20'),
+    ])
+    const statusCounts: Record<string, number> = {}
+    for (const run of runs) statusCounts[run.status] = (statusCounts[run.status] ?? 0) + 1
+    return {
+      stats: health.platform_stats,
+      revenue: revenueBody.totals,
+      recon: Object.entries(statusCounts).map(([status, count]) => ({ status, count })),
     }
-    loadAll()
   }, [])
+
+  const stats = data?.stats ?? null
+  const revenue = data?.revenue ?? null
+  const recon = data?.recon ?? []
 
   const fmtCurrency = (n?: number | null) => (n != null ? formatGHS(Number(n)) : '—')
 
@@ -94,6 +83,10 @@ export default function PlatformDashboardPage() {
         title="Platform Management"
         description="Developer-level system oversight and financial controls"
       />
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      )}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {[

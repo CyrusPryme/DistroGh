@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from 'react'
 import { PageHeader } from '@/components/shared/PageHeader'
+import { PageToast } from '@/components/shared/PageToast'
+import { useToast } from '@/hooks/useToast'
 import { FileSpreadsheet, Download } from 'lucide-react'
 
 type Template = {
@@ -16,6 +18,7 @@ type Template = {
 export default function MigrationTemplatesPage() {
   const [templates, setTemplates] = useState<Template[]>([])
   const [downloading, setDownloading] = useState<string | null>(null)
+  const { toast, showToast, dismissToast } = useToast()
 
   useEffect(() => {
     fetch('/api/migrations/templates')
@@ -47,7 +50,7 @@ export default function MigrationTemplatesPage() {
       a.click()
       URL.revokeObjectURL(a.href)
     } catch (e) {
-      alert(e instanceof Error ? e.message : 'Could not download template. Please try again.')
+      showToast(e instanceof Error ? e.message : 'Could not download template. Please try again.', 'error')
     } finally {
       setDownloading(null)
     }
@@ -55,6 +58,7 @@ export default function MigrationTemplatesPage() {
 
   return (
     <div className="space-y-6">
+      <PageToast message={toast?.message ?? null} type={toast?.type} onDismiss={dismissToast} />
       <PageHeader
         icon={
           <div className="w-10 h-10 rounded-xl bg-brand-100 flex items-center justify-center">

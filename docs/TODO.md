@@ -7,25 +7,32 @@ Add an entry whenever work is deferred; move to "Done" (or delete) once shipped.
 
 ## Open
 
+### System Health shows the oldest migration as "Latest"
+- `app/api/developer/system-health/route.ts` returns `_migrations` newest-first
+  (`ORDER BY applied_at DESC`), but `app/dashboard/platform/system-health/page.tsx` reads
+  `migrations.at(-1)`, so the card says `Latest: 001_init.sql`. Fix: read `migrations[0]` (or
+  reverse the query). Found 2026-11-26 during a regression sweep; not caused by that day's work.
+
+---
+
+## Done
+
+### Sales import history crash and batch counts
+- **Shipped:** 2026-11-26
+- `getImportHistory` returned `imported_at` as a `Date` (pg timestamptz) while the page expected a
+  string, so both import-history pages crashed with "Objects are not valid as a React child".
+  It now returns an ISO string.
+- The list grouped by `(import_batch_id, imported_at)`, so one batch showed as several rows with
+  partial counts, while Delete removes the whole batch. It now groups by `import_batch_id` so the
+  count shown is the count that would be deleted.
+
 ### FDA / facility certificate expiry alerts
-- **Identified:** 2026-09-30
-- **Status:** Deferred — revisit when actively onboarding new users/vendors.
-- **Problem:** `vendors.facility_expiry_date` and `vendors.service_charge_expires_at` are tracked
-  per-vendor but only ever rendered on that vendor's individual detail page
-  (`app/dashboard/vendors/[id]/page.tsx`). There is no list-level badge, no entry in the Data
-  Integrity scan (`lib/system-integrity.ts`), and no dashboard KPI — an admin only discovers an
-  expired FDA certificate by opening that specific vendor's profile.
-- **Evidence (as of 2026-09-30):** Vendor "KKO" had `facility_expiry_date = 2026-09-01`
-  (already expired, ~29 days) while still `status = 'active'`. "farmer Torks Greeneries" was
-  expiring within 10 days. Neither was visible anywhere except that vendor's own page.
-- **Proposed fix (no schema changes needed — columns already exist):**
-  1. Vendors list page (`app/dashboard/vendors/page.tsx`) — sortable "Cert status" badge
-     (Expired / Expiring ≤30d / OK) per row.
-  2. Data Integrity scan (`lib/system-integrity.ts` → `runSystemIntegrityScan`) — add an
-     `error`-severity issue for expired certs on active vendors, `warn` for expiring within 30
-     days, consistent with existing checks (over-delivery, orphan sales, etc.).
-- **Why deferred:** Not urgent while the vendor roster is stable; higher priority once actively
-  screening/onboarding new vendors, when cert-expiry hygiene matters more.
+- **Shipped:** 2026-11-26
+- Vendors list shows an FDA cert badge (Expired / Expiring / OK / No date), with the column
+  sortable so expired and expiring active vendors sort first. A banner lists active vendors
+  whose certificate is already expired.
+- Data Integrity scan reports an error for active vendors with `facility_expiry_date` in the
+  past, and a warning for those expiring within 30 days.
 
 ---
 

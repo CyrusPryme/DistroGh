@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback } from 'react'
 import {
   CreditCard, CheckCircle2, Clock, Loader2,
   AlertCircle, Phone, Send, RefreshCw, Bell
@@ -16,6 +16,7 @@ import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { SegmentedControl } from '@/components/shared/SegmentedControl'
 import { formatDisplayName } from '@/lib/format-display-name'
 import { useToast } from '@/hooks/useToast'
+import { useAsync } from '@/hooks/useAsync'
 import { usePageSize } from '@/hooks/usePageSize'
 import { FormModal, FormModalBody, FormModalFooter } from '@/components/shared/FormModal'
 import {
@@ -41,18 +42,37 @@ function dispatchPayoutUpdated() {
   }
 }
 
+const EMPTY_PAYOUT_SUMMARY = {
+  pending_payout_count: 0,
+  pending_payout_balance: 0,
+  vendor_balance_count: 0,
+  vendor_balance_total: 0,
+  alert_count: 0,
+}
+
 export default function PayoutsPage() {
-  const [payouts, setPayouts] = useState<Payout[]>([])
-  const [balances, setBalances] = useState<VendorBalance[]>([])
-  const [summary, setSummary] = useState({
-    pending_payout_count: 0,
-    pending_payout_balance: 0,
-    vendor_balance_count: 0,
-    vendor_balance_total: 0,
-    alert_count: 0,
-  })
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const { data, loading, error, reload: load } = useAsync(async () => {
+    const [po, bs, sm] = await Promise.all([
+      payoutService.getAll(),
+      vendorService.getBalances(),
+      payoutService.getPendingSummary(),
+    ])
+    return {
+      payouts: po,
+      balances: bs
+        .map((b) => ({
+          ...b,
+          total_due: Number(b.total_due),
+          total_paid: Number(b.total_paid),
+          balance: Number(b.balance),
+        }))
+        .filter((b) => b.balance > 0),
+      summary: sm,
+    }
+  }, [])
+  const payouts = useMemo(() => data?.payouts ?? [], [data])
+  const balances = useMemo(() => data?.balances ?? [], [data])
+  const summary = data?.summary ?? EMPTY_PAYOUT_SUMMARY
   const [dialog, setDialog] = useState<PayoutDialogData | null>(null)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [txnId, setTxnId] = useState('')
@@ -69,36 +89,6 @@ export default function PayoutsPage() {
   const [historyPage, setHistoryPage] = useState(1)
   const [historyPageSize, setHistoryPageSize] = usePageSize('payouts-history', DEFAULT_PAGE_SIZE)
   const [pendingConfirm, setPendingConfirm] = useState<'bulk' | 'dupes' | null>(null)
-
-  const load = useCallback(async () => {
-    try {
-      const [po, bs, sm] = await Promise.all([
-        payoutService.getAll(),
-        vendorService.getBalances(),
-        payoutService.getPendingSummary(),
-      ])
-      setPayouts(po)
-      setBalances(
-        bs
-          .map((b) => ({
-            ...b,
-            total_due: Number(b.total_due),
-            total_paid: Number(b.total_paid),
-            balance: Number(b.balance),
-          }))
-          .filter((b) => b.balance > 0)
-      )
-      setSummary(sm)
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to load payouts')
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    load()
-  }, [load])
 
   const openPaymentDialog = (payout: Payout) => {
     const vendor = payout.vendor as { name?: string } | undefined
@@ -483,6 +473,13 @@ export default function PayoutsPage() {
         </div>
       </div>
 
+      {error && data && (
+        <div className="flex items-center gap-3 p-4 bg-red-50 rounded-xl border border-red-200 text-red-700 text-sm">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
       <SegmentedControl
         aria-label="Payout views"
         value={activeTab}
@@ -501,9 +498,9 @@ export default function PayoutsPage() {
 
       {activeTab === 'balances' && (
         <div className="data-card p-0 overflow-hidden">
-          {loading ? (
+          {loading && !data ? (
             <div className="p-8 text-center text-slate-400">Loading...</div>
-          ) : error ? (
+          ) : error && !data ? (
             <div className="flex items-center gap-3 p-6 text-red-600">
               <AlertCircle className="w-5 h-5" />
               <span>{error}</span>

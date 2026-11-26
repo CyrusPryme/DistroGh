@@ -12,6 +12,7 @@ import {
   ShieldAlert, Database, SlidersHorizontal, DatabaseBackup, PanelLeftClose, PanelLeft, ShieldCheck
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { isNavActive } from '@/lib/nav-active'
 import { permKey } from '@/lib/auth/permissions'
 import { deliveryService } from '@/services/delivery.service'
 import { payoutService } from '@/services/payout.service'
@@ -21,14 +22,25 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useSessionContext } from '@/lib/client/session-context'
 import type { ServiceChargeBanner as ServiceChargeBannerData } from '@/lib/vendor-service-charge'
 
+type NavGroup = 'overview' | 'catalog' | 'operate' | 'money' | 'admin'
+
 type NavItem = {
   href: string
   label: string
   icon: typeof LayoutDashboard
   roles: string[]
+  group: NavGroup
   /** When set, non-elevated admins need module:read in JWT permissions. */
   permissionModule?: string
 }
+
+const NAV_GROUPS: { id: NavGroup; label: string }[] = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'catalog', label: 'Catalog' },
+  { id: 'operate', label: 'Operate' },
+  { id: 'money', label: 'Money' },
+  { id: 'admin', label: 'Admin' },
+]
 
 // Define navigation items with role-based access
 const navItems: NavItem[] = [
@@ -36,61 +48,71 @@ const navItems: NavItem[] = [
     href: '/dashboard', 
     label: 'Dashboard', 
     icon: LayoutDashboard,
-    roles: ['admin', 'user'] // Admin and users see main dashboard
+    roles: ['admin', 'user'],
+    group: 'overview',
   },
   { 
     href: '/dashboard/vendor', 
     label: 'Dashboard', 
     icon: LayoutDashboard,
-    roles: ['vendor'] // Vendors see vendor dashboard
+    roles: ['vendor'],
+    group: 'overview',
   },
   { 
     href: '/dashboard/vendor/payouts', 
     label: 'Payout history', 
     icon: CreditCard,
-    roles: ['vendor'] // Vendors see their payouts and balance
+    roles: ['vendor'],
+    group: 'money',
   },
   { 
     href: '/dashboard/vendor/statement', 
     label: 'Statement', 
     icon: FileText,
-    roles: ['vendor'] // Vendors see sales, returns, payouts by period
+    roles: ['vendor'],
+    group: 'money',
   },
   {
     href: '/dashboard/vendor/activity',
     label: 'Product flow',
     icon: ClipboardList,
     roles: ['vendor'],
+    group: 'catalog',
   },
   { 
     href: '/dashboard/vendor/delivery-status', 
     label: 'Delivery status', 
     icon: Truck,
-    roles: ['vendor'] // Vendors see which supermarkets received their products and when (confirmed only)
+    roles: ['vendor'],
+    group: 'operate',
   },
   { 
     href: '/dashboard/vendors', 
     label: 'Vendors', 
     icon: Users,
-    roles: ['admin'] // Only admin
+    roles: ['admin'],
+    group: 'catalog',
   },
   {
     href: '/dashboard/vendors/activity',
     label: 'Vendor flow',
     icon: ClipboardList,
     roles: ['admin'],
+    group: 'catalog',
   },
   {
     href: '/dashboard/vendors/stock-timeline',
     label: 'Stock timeline',
     icon: CalendarRange,
     roles: ['admin'],
+    group: 'catalog',
   },
   { 
     href: '/dashboard/admin/applications', 
     label: 'Applications', 
     icon: Building2,
-    roles: ['admin'] // Only admin
+    roles: ['admin'],
+    group: 'catalog',
   },
   { 
     href: '/dashboard/products', 
@@ -98,24 +120,28 @@ const navItems: NavItem[] = [
     icon: Package,
     roles: ['admin', 'vendor'],
     permissionModule: 'products',
+    group: 'catalog',
   },
   { 
     href: '/dashboard/sales', 
     label: 'Sales', 
     icon: ShoppingCart,
-    roles: ['admin', 'vendor', 'user'] // All roles
+    roles: ['admin', 'vendor', 'user'],
+    group: 'operate',
   },
   { 
     href: '/dashboard/sales/import', 
     label: 'Import Sales', 
     icon: Upload,
-    roles: ['admin'] // Admin only; vendors cannot import sales
+    roles: ['admin'],
+    group: 'operate',
   },
   {
     href: '/dashboard/data-management/historical-migrations',
     label: 'Data Management',
     icon: DatabaseBackup,
     roles: ['admin'],
+    group: 'admin',
   },
   { 
     href: '/dashboard/returns', 
@@ -123,12 +149,14 @@ const navItems: NavItem[] = [
     icon: RotateCcw,
     roles: ['admin', 'vendor'],
     permissionModule: 'returns',
+    group: 'operate',
   },
   { 
     href: '/dashboard/receiving', 
     label: 'Receiving', 
     icon: Inbox,
-    roles: ['admin', 'vendor'] // Admin: record intakes. Vendor: read-only visibility of their stock received & on hand
+    roles: ['admin', 'vendor'],
+    group: 'operate',
   },
   { 
     href: '/dashboard/deliveries', 
@@ -136,18 +164,21 @@ const navItems: NavItem[] = [
     icon: Truck,
     roles: ['admin'],
     permissionModule: 'deliveries',
+    group: 'operate',
   },
   { 
     href: '/dashboard/supermarkets', 
     label: 'Supermarkets', 
     icon: Store,
-    roles: ['admin', 'user'] // List outlets + summary stats
+    roles: ['admin', 'user'],
+    group: 'operate',
   },
   { 
     href: '/dashboard/stock-at-supermarkets', 
     label: 'Store stock', 
     icon: Layers,
-    roles: ['admin', 'user'] // Which supermarkets have which products
+    roles: ['admin', 'user'],
+    group: 'operate',
   },
   { 
     href: '/dashboard/payouts', 
@@ -155,18 +186,21 @@ const navItems: NavItem[] = [
     icon: CreditCard,
     roles: ['admin'],
     permissionModule: 'payouts',
+    group: 'money',
   },
   { 
     href: '/dashboard/reports', 
     label: 'Reports', 
     icon: BarChart3,
-    roles: ['admin', 'user'] // Admin and users
+    roles: ['admin', 'user'],
+    group: 'money',
   },
   { 
     href: '/dashboard/settings', 
     label: 'Settings', 
     icon: Settings,
-    roles: ['admin'] // Admin only
+    roles: ['admin'],
+    group: 'admin',
   },
 ]
 
@@ -322,48 +356,59 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
       {/* Navigation - compact so all items fit without scrolling on typical screens */}
       <nav className="flex-1 min-h-0 px-2 py-3 overflow-y-auto custom-scrollbar">
-        {!collapsed && (
-          <p className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-slate-400">
-            Main Menu
-          </p>
-        )}
-        <div className="space-y-0.5">
-          {visibleNavItems.map(({ href, label, icon: Icon }) => {
-            const isActive = pathname === href ||
-              (href !== '/dashboard' && pathname.startsWith(href + '/'))
-            const isDeliveries = href === '/dashboard/deliveries'
-            const isPayouts = href === '/dashboard/payouts'
-            const hasPending =
-              (isDeliveries && pendingDeliveries > 0) ||
-              (isPayouts && pendingPayoutAlerts > 0)
-            const pendingTitle = isPayouts
-              ? `${pendingPayoutAlerts} payment(s) need attention`
-              : `${pendingDeliveries} pending delivery(ies)`
-            return (
-              <Link
-                key={href}
-                href={href}
-                onClick={() => setSidebarOpen(false)}
-                className={cn(
-                  'sidebar-link',
-                  collapsed && 'justify-center px-2',
-                  hasPending && !isActive && 'text-red-600 hover:bg-red-50 hover:text-red-700',
-                  isActive && !hasPending && 'active',
-                  isActive && hasPending && 'bg-red-50 text-red-800 font-semibold border-l-2 border-red-500'
-                )}
-                title={collapsed ? label : undefined}
-              >
-                <Icon className={cn('w-4 h-4 flex-shrink-0', hasPending && 'text-red-500')} />
-                {!collapsed && <span className="flex-1 truncate">{label}</span>}
-                {!collapsed && hasPending && (
-                  <span className="shrink-0 w-2 h-2 rounded-full bg-red-500" title={pendingTitle} />
-                )}
-                {!collapsed && isActive && !hasPending && <ChevronRight className="w-3 h-3 opacity-50 flex-shrink-0" />}
-                {!collapsed && isActive && hasPending && <ChevronRight className="w-3 h-3 text-red-500 flex-shrink-0" />}
-              </Link>
-            )
-          })}
-        </div>
+        {NAV_GROUPS.flatMap((group) => {
+          const items = visibleNavItems.filter((item) => item.group === group.id)
+          return items.length === 0 ? [] : [{ ...group, items }]
+        }).map((group, groupIndex) => {
+          const hrefs = visibleNavItems.map((item) => item.href)
+          return (
+            <div key={group.id} className="mt-3 first:mt-0">
+              {!collapsed ? (
+                <p className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-slate-400">
+                  {group.label}
+                </p>
+              ) : groupIndex > 0 ? (
+                <div className="mx-2 mb-1 h-px bg-slate-200" />
+              ) : null}
+              <div className="space-y-0.5">
+                {group.items.map(({ href, label, icon: Icon }) => {
+                  const isActive = isNavActive(pathname, href, hrefs)
+                  const isDeliveries = href === '/dashboard/deliveries'
+                  const isPayouts = href === '/dashboard/payouts'
+                  const hasPending =
+                    (isDeliveries && pendingDeliveries > 0) ||
+                    (isPayouts && pendingPayoutAlerts > 0)
+                  const pendingTitle = isPayouts
+                    ? `${pendingPayoutAlerts} payment(s) need attention`
+                    : `${pendingDeliveries} pending delivery(ies)`
+                  return (
+                    <Link
+                      key={href}
+                      href={href}
+                      onClick={() => setSidebarOpen(false)}
+                      className={cn(
+                        'sidebar-link',
+                        collapsed && 'justify-center px-2',
+                        hasPending && !isActive && 'text-red-600 hover:bg-red-50 hover:text-red-700',
+                        isActive && !hasPending && 'active',
+                        isActive && hasPending && 'bg-red-50 text-red-800 font-semibold border-l-2 border-red-500'
+                      )}
+                      title={collapsed ? label : undefined}
+                    >
+                      <Icon className={cn('w-4 h-4 flex-shrink-0', hasPending && 'text-red-500')} />
+                      {!collapsed && <span className="flex-1 truncate">{label}</span>}
+                      {!collapsed && hasPending && (
+                        <span className="shrink-0 w-2 h-2 rounded-full bg-red-500" title={pendingTitle} />
+                      )}
+                      {!collapsed && isActive && !hasPending && <ChevronRight className="w-3 h-3 opacity-50 flex-shrink-0" />}
+                      {!collapsed && isActive && hasPending && <ChevronRight className="w-3 h-3 text-red-500 flex-shrink-0" />}
+                    </Link>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        })}
 
         {/* Administration section — visible to super_admin and developer */}
         {(userAdminRole === 'super_admin' || userAdminRole === 'developer') && (

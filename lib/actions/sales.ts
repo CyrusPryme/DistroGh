@@ -74,18 +74,21 @@ export async function getImportHistory(): Promise<{ success: boolean; data?: Imp
     const pool = getDbPool()
     const { rows } = await pool.query(
       `
-      select import_batch_id, imported_at, count(*)::int as row_count
+      -- One row per batch: deleteSalesBatch removes every sale with this import_batch_id, so the
+      -- listed count must be the whole batch (a batch can be written in several chunks/timestamps).
+      select import_batch_id, max(imported_at) as imported_at, count(*)::int as row_count
       from public.sales
       where import_batch_id is not null
-      group by import_batch_id, imported_at
-      order by imported_at desc
+      group by import_batch_id
+      order by max(imported_at) desc
       `
     )
     return {
       success: true,
       data: rows.map((r) => ({
         import_batch_id: r.import_batch_id,
-        imported_at: r.imported_at,
+        // pg returns timestamptz as a Date; the page expects (and formats) an ISO string.
+        imported_at: r.imported_at instanceof Date ? r.imported_at.toISOString() : String(r.imported_at),
         row_count: Number(r.row_count),
       })),
     }

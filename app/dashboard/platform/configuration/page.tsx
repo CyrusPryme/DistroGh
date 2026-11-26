@@ -1,9 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { PageToast } from '@/components/shared/PageToast'
 import { useToast } from '@/hooks/useToast'
+import { apiFetch } from '@/lib/api/client'
+import { useAsync } from '@/hooks/useAsync'
 
 type ConfigItem = {
   key: string
@@ -24,33 +26,27 @@ const CATEGORY_COLORS: Record<string, string> = {
 }
 
 export default function ConfigurationPage() {
-  const [items, setItems] = useState<ConfigItem[]>([])
-  const [loading, setLoading] = useState(true)
+  const { data, loading, error, reload } = useAsync(
+    () => apiFetch<ConfigItem[]>('/api/developer/config'),
+    []
+  )
+  const items = data ?? []
   const [editing, setEditing] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState<Set<string>>(new Set())
+  const [synced, setSynced] = useState<ConfigItem[] | null>(null)
+  if (data && data !== synced) {
+    setSynced(data)
+    const initial: Record<string, string> = {}
+    for (const item of data) initial[item.key] = item.value ?? ''
+    setEditing(initial)
+    setDirty(new Set())
+  }
   const { toast, showToast: showToastMsgFirst, dismissToast } = useToast(4000)
   const showToast = useCallback(
     (type: 'success' | 'error', message: string) => showToastMsgFirst(message, type),
     [showToastMsgFirst]
   )
-
-  const load = async () => {
-    setLoading(true)
-    try {
-      const res = await fetch('/api/developer/config')
-      const data = await res.json()
-      if (data.success) {
-        setItems(data.data)
-        const initial: Record<string, string> = {}
-        for (const item of data.data) initial[item.key] = item.value ?? ''
-        setEditing(initial)
-        setDirty(new Set())
-      }
-    } catch { /* ignore */ } finally { setLoading(false) }
-  }
-
-  useEffect(() => { load() }, [])
 
   const handleChange = (key: string, value: string) => {
     setEditing(prev => ({ ...prev, [key]: value }))
@@ -62,16 +58,16 @@ export default function ConfigurationPage() {
     if (!updates.length) return
     setSaving(true)
     try {
-      const res = await fetch('/api/developer/config', {
+      await apiFetch('/api/developer/config', {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
       })
-      const data = await res.json()
-      if (!data.success) { showToast('error', data.error ?? 'Failed to save'); return }
       showToast('success', `Saved ${updates.length} configuration value(s).`)
       setDirty(new Set())
-      load()
-    } catch { showToast('error', 'Network error') } finally { setSaving(false) }
+      reload()
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Network error')
+    } finally { setSaving(false) }
   }
 
   const grouped = items.reduce<Record<string, ConfigItem[]>>((acc, item) => {
@@ -112,6 +108,10 @@ export default function ConfigurationPage() {
           </button>
         )}
       </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      )}
 
       {loading ? (
         <p className="text-slate-400 text-center py-10">Loading configuration…</p>

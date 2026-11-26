@@ -6,7 +6,8 @@ import {
   Plus, Phone, Edit2, Eye, Trash2, AlertCircle, Users, Clock, ShieldCheck, Archive, CreditCard, KeyRound,
   ClipboardList,
 } from 'lucide-react'
-import { canAdminActivateVendor, getVendorVerificationStage } from '@/lib/vendor-verification'
+import { canAdminActivateVendor, getVendorStatus, getVendorVerificationStage } from '@/lib/vendor-verification'
+import { classifyFacilityCert, facilityCertLabel, type FacilityCertStatus } from '@/lib/vendor-cert-status'
 import { VendorModal } from '@/components/vendors/VendorModal'
 import { VendorAccessBadge } from '@/components/vendors/VendorAccessBadge'
 import { vendorService } from '@/services/vendor.service'
@@ -23,17 +24,33 @@ import { IconAction } from '@/components/shared/IconAction'
 import { DataTableShell, ListToolbar } from '@/components/shared/DataTableShell'
 import { KPICard } from '@/components/dashboard/KPICard'
 import { useToast } from '@/hooks/useToast'
+import { useAsync } from '@/hooks/useAsync'
 import { usePageSize } from '@/hooks/usePageSize'
-import { MOMO_NETWORK_COLORS } from '@/lib/utils'
 import type { Vendor } from '@/types'
 import type { VendorFormValues } from '@/lib/validations'
 
-type AccessFilter = 'all' | 'self_service' | 'admin_managed'
+type AccessFilter = 'all' | 'self_service' | 'admin_managed' | 'negative_balance' | 'expired_cert'
 
 type PendingConfirm =
   | { kind: 'delete'; id: string; name: string }
   | { kind: 'clear'; id: string; name: string }
   | { kind: 'clear_all'; count: number }
+
+const CERT_BADGE: Record<FacilityCertStatus, string> = {
+  expired: 'border-red-200 bg-red-50 text-red-700',
+  expiring: 'border-amber-200 bg-amber-50 text-amber-800',
+  ok: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  missing: 'border-slate-200 bg-slate-50 text-slate-500',
+}
+
+function certSortRank(vendor: Vendor): number {
+  if (vendor.deleted_at || getVendorStatus(vendor) !== 'active') return 4
+  const status = classifyFacilityCert(vendor.facility_expiry_date)
+  if (status === 'expired') return 0
+  if (status === 'expiring') return 1
+  if (status === 'missing') return 2
+  return 3
+}
 
 function formatRelativeTime(dateString: string): string {
   const date = new Date(dateString)
@@ -52,39 +69,29 @@ function formatRelativeTime(dateString: string): string {
 }
 
 export default function VendorsPage() {
-  const [vendors, setVendors] = useState<Vendor[]>([])
-  const [balances, setBalances] = useState<Map<string, number>>(new Map())
-  const [loading, setLoading] = useState(true)
+  const { data, loading, error, reload: load } = useAsync(async () => {
+    const [vs, bs] = await Promise.all([
+      vendorService.getAll(),
+      vendorService.getBalances(),
+    ])
+    return {
+      vendors: vs,
+      balances: new Map(bs.map((b) => [b.vendor_id, b.balance])),
+    }
+  }, [])
+  const vendors = useMemo(() => data?.vendors ?? [], [data])
+  const balances = useMemo(() => data?.balances ?? new Map<string, number>(), [data])
   const [search, setSearch] = useState('')
   const [accessFilter, setAccessFilter] = useState<AccessFilter>('all')
   const [modalOpen, setModalOpen] = useState(false)
   const [editVendor, setEditVendor] = useState<Vendor | null>(null)
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const { toast, showToast, dismissToast } = useToast(3500)
   const [vendorPage, setVendorPage] = useState(1)
   const [vendorPageSize, setVendorPageSize] = usePageSize('vendors', DEFAULT_PAGE_SIZE)
   const [clearing, setClearing] = useState<string | null>(null)
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null)
-
-  const load = async () => {
-    try {
-      const [vs, bs] = await Promise.all([
-        vendorService.getAll(),
-        vendorService.getBalances(),
-      ])
-      setVendors(vs)
-      setBalances(new Map(bs.map((b) => [b.vendor_id, b.balance])))
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to load vendors')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    load()
-  }, [])
+  const [certSort, setCertSort] = useState(false)
 
   const uploadFdaFile = async (
     vendorId: string,
@@ -185,7 +192,7 @@ export default function VendorsPage() {
     } finally {
       setClearing(null)
     }
-  }, [pendingConfirm, showToast])
+  }, [pendingConfirm, showToast, load])
 
   const filtered = vendors.filter((v) => {
     const q = search.toLowerCase()
@@ -193,20 +200,30 @@ export default function VendorsPage() {
       v.name.toLowerCase().includes(q) ||
       v.momo_number.includes(search) ||
       (v.contact_person_name ?? '').toLowerCase().includes(q)
+    const balance = balances.get(v.id) ?? 0
     const matchesAccess =
       accessFilter === 'all' ||
       (accessFilter === 'admin_managed' && v.access_mode === 'admin_managed') ||
-      (accessFilter === 'self_service' && v.access_mode !== 'admin_managed')
+      (accessFilter === 'self_service' && v.access_mode !== 'admin_managed') ||
+      (accessFilter === 'negative_balance' && !v.deleted_at && balance < 0) ||
+      (accessFilter === 'expired_cert' &&
+        !v.deleted_at &&
+        getVendorStatus(v) === 'active' &&
+        classifyFacilityCert(v.facility_expiry_date) === 'expired')
     return matchesSearch && matchesAccess
   })
 
+  const displayedVendors = certSort
+    ? [...filtered].sort((a, b) => certSortRank(a) - certSortRank(b) || a.name.localeCompare(b.name))
+    : filtered
+
   useEffect(() => {
     setVendorPage(1)
-  }, [search, accessFilter])
+  }, [search, accessFilter, certSort])
 
   const paginatedVendors = useMemo(
-    () => getPageSlice(filtered, vendorPage, vendorPageSize),
-    [filtered, vendorPage, vendorPageSize]
+    () => getPageSlice(displayedVendors, vendorPage, vendorPageSize),
+    [displayedVendors, vendorPage, vendorPageSize]
   )
 
   const readyToActivate = useMemo(
@@ -216,6 +233,27 @@ export default function VendorsPage() {
 
   const awaitingVendorDocs = useMemo(
     () => vendors.filter((v) => !v.deleted_at && getVendorVerificationStage(v) === 'awaiting_documents'),
+    [vendors]
+  )
+
+  const expiredCertVendors = useMemo(
+    () =>
+      vendors.filter(
+        (v) =>
+          !v.deleted_at &&
+          getVendorStatus(v) === 'active' &&
+          classifyFacilityCert(v.facility_expiry_date) === 'expired'
+      ),
+    [vendors]
+  )
+  const expiringCertVendors = useMemo(
+    () =>
+      vendors.filter(
+        (v) =>
+          !v.deleted_at &&
+          getVendorStatus(v) === 'active' &&
+          classifyFacilityCert(v.facility_expiry_date) === 'expiring'
+      ),
     [vendors]
   )
 
@@ -235,12 +273,17 @@ export default function VendorsPage() {
     [activeVendors, balances]
   )
 
-  const momoColors = MOMO_NETWORK_COLORS
+  const negativeBalanceCount = useMemo(
+    () => activeVendors.filter((v) => (balances.get(v.id) ?? 0) < 0).length,
+    [activeVendors, balances]
+  )
 
-  const filterTabs: { key: AccessFilter; label: string; count: number }[] = [
+  const filterTabs: { key: AccessFilter; label: string; count: number; accent?: boolean }[] = [
     { key: 'all', label: 'All', count: vendors.length },
     { key: 'self_service', label: 'Portal', count: vendors.filter((v) => v.access_mode !== 'admin_managed').length },
     { key: 'admin_managed', label: 'Admin-managed', count: vendors.filter((v) => v.access_mode === 'admin_managed').length },
+    { key: 'negative_balance', label: 'Negative', count: negativeBalanceCount, accent: true },
+    { key: 'expired_cert', label: 'Expired cert', count: expiredCertVendors.length, accent: true },
   ]
 
   const confirmCopy = pendingConfirm
@@ -344,6 +387,43 @@ export default function VendorsPage() {
           </div>
         )}
 
+        {(expiredCertVendors.length > 0 || expiringCertVendors.length > 0) && (
+          <div className="data-card border border-red-200 bg-red-50/50 space-y-3">
+            <p className="text-sm text-red-950">
+              {expiredCertVendors.length > 0 ? (
+                <>
+                  <span className="font-semibold">{expiredCertVendors.length}</span> active vendor
+                  {expiredCertVendors.length === 1 ? ' has' : 's have'} an expired FDA facility certificate.
+                </>
+              ) : null}
+              {expiredCertVendors.length > 0 && expiringCertVendors.length > 0 ? ' ' : null}
+              {expiringCertVendors.length > 0 ? (
+                <>
+                  <span className="font-semibold">{expiringCertVendors.length}</span> expire
+                  {expiringCertVendors.length === 1 ? 's' : ''} within 30 days.
+                </>
+              ) : null}
+            </p>
+            {expiredCertVendors.length > 0 && (
+              <ul className="flex flex-col gap-2">
+                {expiredCertVendors.map((v) => (
+                  <li key={v.id}>
+                    <Link
+                      href={`/dashboard/vendors/${v.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-white px-4 py-3 text-sm hover:border-red-400 transition-colors"
+                    >
+                      <span className="font-medium text-slate-900 truncate">{formatDisplayName(v.name)}</span>
+                      <span className="text-red-700 font-medium shrink-0">
+                        Expired {v.facility_expiry_date ? formatDate(v.facility_expiry_date) : ''}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         {awaitingVendorDocs.length > 0 && (
           <div className="data-card border border-amber-200 bg-amber-50/50 py-3 px-4">
             <p className="text-sm text-amber-900">
@@ -391,7 +471,12 @@ export default function VendorsPage() {
               aria-label="Access filter"
               value={accessFilter}
               onChange={setAccessFilter}
-              options={filterTabs.map((tab) => ({ value: tab.key, label: tab.label, count: tab.count }))}
+              options={filterTabs.map((tab) => ({
+                value: tab.key,
+                label: tab.label,
+                count: tab.count,
+                accent: tab.accent,
+              }))}
             />
           }
           actions={
@@ -409,13 +494,20 @@ export default function VendorsPage() {
           }
         />
 
+        {error && data && (
+          <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            <AlertCircle className="h-5 w-5 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-          {error ? (
+          {error && !data ? (
             <div className="flex items-center gap-3 p-6 text-red-600">
               <AlertCircle className="w-5 h-5" />
               <span>{error}</span>
             </div>
-          ) : loading ? (
+          ) : loading && !data ? (
             <div className="p-8 text-center text-slate-400">Loading vendors...</div>
           ) : filtered.length === 0 ? (
             <div className="p-12 text-center">
@@ -424,7 +516,13 @@ export default function VendorsPage() {
               </div>
               <p className="font-semibold text-slate-600">No vendors found</p>
               <p className="mt-1 text-sm text-slate-400">
-                {search ? 'Try a different search term.' : 'Add your first vendor to get started.'}
+                {search
+                  ? 'Try a different search term.'
+                  : accessFilter === 'negative_balance'
+                    ? 'No vendors have a negative balance.'
+                    : accessFilter === 'expired_cert'
+                      ? 'No vendors have an expired facility certificate.'
+                      : 'Add your first vendor to get started.'}
               </p>
             </div>
           ) : (
@@ -433,18 +531,28 @@ export default function VendorsPage() {
               <PaginationBar
                 page={vendorPage}
                 pageSize={vendorPageSize}
-                totalItems={filtered.length}
+                totalItems={displayedVendors.length}
                 onPageChange={setVendorPage}
                 onPageSizeChange={setVendorPageSize}
               />
             }
           >
-            <table className="data-table min-w-[960px]">
+            <table className="data-table min-w-[980px]">
                   <thead>
                     <tr>
                       <th className="min-w-[220px]">Vendor</th>
                       <th className="min-w-[120px]">Access</th>
-                      <th className="min-w-[100px]">Network</th>
+                      <th className="min-w-[110px]">
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 font-semibold text-inherit"
+                          aria-pressed={certSort}
+                          onClick={() => setCertSort((on) => !on)}
+                        >
+                          FDA cert
+                          {certSort ? <span className="text-[10px] font-normal text-slate-400">attention first</span> : null}
+                        </button>
+                      </th>
                       <th className="min-w-[140px]">MoMo Number</th>
                       <th className="min-w-[120px] text-right">Balance</th>
                       <th className="min-w-[110px]">Joined</th>
@@ -454,13 +562,9 @@ export default function VendorsPage() {
                   </thead>
                   <tbody>
                     {paginatedVendors.map((vendor) => {
-                      const colors = momoColors[vendor.momo_network] || {
-                        bg: 'bg-gray-100',
-                        text: 'text-gray-800',
-                        border: 'border-gray-200',
-                      }
                       const balance = balances.get(vendor.id) ?? 0
                       const isDeleted = Boolean(vendor.deleted_at)
+                      const certStatus = classifyFacilityCert(vendor.facility_expiry_date)
                       const displayName = formatDisplayName(vendor.name)
                       return (
                         <tr key={vendor.id} className={cn(isDeleted && 'bg-slate-50/90')}>
@@ -498,8 +602,15 @@ export default function VendorsPage() {
                             <VendorAccessBadge accessMode={vendor.access_mode} />
                           </td>
                           <td>
-                            <span className={cn('status-badge whitespace-nowrap', colors.bg, colors.text, colors.border)}>
-                              {vendor.momo_network}
+                            <span
+                              className={cn('status-badge whitespace-nowrap', CERT_BADGE[certStatus])}
+                              title={
+                                vendor.facility_expiry_date
+                                  ? `Expires ${formatDate(vendor.facility_expiry_date)}`
+                                  : 'No facility expiry date on file'
+                              }
+                            >
+                              {facilityCertLabel(certStatus)}
                             </span>
                           </td>
                           <td className="min-w-[140px]">

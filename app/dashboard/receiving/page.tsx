@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo } from 'react'
 import {
   Inbox,
   Plus,
@@ -28,6 +28,7 @@ import { formatDisplayName } from '@/lib/format-display-name'
 import { FormModal, FormModalBody, FormModalFooter } from '@/components/shared/FormModal'
 import { useSession } from '@/hooks/useSession'
 import { useToast } from '@/hooks/useToast'
+import { useAsync } from '@/hooks/useAsync'
 import { usePageSize } from '@/hooks/usePageSize'
 import { IntakeReferenceBadge } from '@/components/receiving/IntakeReferenceBadge'
 import { DiscrepancyHintIcon } from '@/components/receiving/DiscrepancyHintIcon'
@@ -55,14 +56,6 @@ type StockRow = {
 }
 
 export default function ReceivingPage() {
-  const [intakes, setIntakes] = useState<Intake[]>([])
-  const [stock, setStock] = useState<StockRow[]>([])
-  const [vendors, setVendors] = useState<Vendor[]>([])
-  const [products, setProducts] = useState<Product[]>([])
-  const [initialLoading, setInitialLoading] = useState(true)
-  const [logRefreshing, setLogRefreshing] = useState(false)
-  const [stockRefreshing, setStockRefreshing] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [filterVendor, setFilterVendor] = useState('')
@@ -78,8 +71,43 @@ export default function ReceivingPage() {
   const [intakePageSize, setIntakePageSize] = usePageSize('receiving-intakes', DEFAULT_PAGE_SIZE)
 
   const isVendor = role === 'vendor' && vendorId
-
+  const sessionReady = !sessionLoading && role !== null && !(role === 'vendor' && !vendorId)
   const effectiveVendorId = isVendor ? vendorId! : filterVendor || undefined
+
+  const { data: catalog, error: catalogError } = useAsync(async () => {
+    const [v, p] = await Promise.all([vendorService.getAll(), productService.getAll()])
+    return {
+      vendors: Array.isArray(v) ? v : [],
+      products: Array.isArray(p) ? p : [],
+    }
+  }, [], { enabled: sessionReady && !isVendor })
+  const vendors = useMemo(() => catalog?.vendors ?? [], [catalog])
+  const products = catalog?.products ?? []
+
+  const { data: intakeData, loading: intakesLoading, error: intakeError, setData: setIntakes } = useAsync(
+    async () => {
+      const rows = await intakeService.getAll({
+        vendor_id: effectiveVendorId,
+        from: filterFrom || undefined,
+        to: filterTo || undefined,
+      })
+      return Array.isArray(rows) ? rows : []
+    },
+    [effectiveVendorId, filterFrom, filterTo],
+    { enabled: sessionReady }
+  )
+  const intakes = useMemo(() => intakeData ?? [], [intakeData])
+
+  const { data: stockData, loading: stockLoading, error: stockError, setData: setStock } = useAsync(
+    async () => {
+      const rows = await intakeService.getStockByProduct(effectiveVendorId)
+      return Array.isArray(rows) ? rows : []
+    },
+    [effectiveVendorId],
+    { enabled: sessionReady }
+  )
+  const stock = useMemo(() => stockData ?? [], [stockData])
+  const error = catalogError || intakeError || stockError
 
   const [form, setForm] = useState<{
     vendor_id: string
@@ -103,82 +131,6 @@ export default function ReceivingPage() {
   const hasVendorFilter = Boolean(!isVendor && filterVendor)
   const hasStockSearch = Boolean(stockSearch.trim())
   const dateRangeLabel = formatReceivingDateRangeLabel(filterFrom, filterTo)
-
-  const loadCatalog = useCallback(async () => {
-    if (isVendor) return
-    const [v, p] = await Promise.all([vendorService.getAll(), productService.getAll()])
-    setVendors(Array.isArray(v) ? v : [])
-    setProducts(Array.isArray(p) ? p : [])
-  }, [isVendor])
-
-  const loadIntakes = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      if (sessionLoading || role === null) return
-      if (role === 'vendor' && !vendorId) return
-      if (!opts?.silent) setLogRefreshing(true)
-      try {
-        const rows = await intakeService.getAll({
-          vendor_id: effectiveVendorId,
-          from: filterFrom || undefined,
-          to: filterTo || undefined,
-        })
-        setIntakes(Array.isArray(rows) ? rows : [])
-        setError(null)
-      } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : 'Failed to load receipt log')
-      } finally {
-        setLogRefreshing(false)
-      }
-    },
-    [sessionLoading, role, vendorId, effectiveVendorId, filterFrom, filterTo]
-  )
-
-  const loadStock = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      if (sessionLoading || role === null) return
-      if (role === 'vendor' && !vendorId) return
-      if (!opts?.silent) setStockRefreshing(true)
-      try {
-        const rows = await intakeService.getStockByProduct(effectiveVendorId)
-        setStock(Array.isArray(rows) ? rows : [])
-        setError(null)
-      } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : 'Failed to load stock summary')
-      } finally {
-        setStockRefreshing(false)
-      }
-    },
-    [sessionLoading, role, vendorId, effectiveVendorId]
-  )
-
-  useEffect(() => {
-    if (sessionLoading || role === null) return
-    if (role === 'vendor' && !vendorId) return
-
-    let cancelled = false
-    ;(async () => {
-      setInitialLoading(true)
-      try {
-        await Promise.all([loadCatalog(), loadIntakes({ silent: true }), loadStock({ silent: true })])
-      } finally {
-        if (!cancelled) setInitialLoading(false)
-      }
-    })()
-
-    return () => {
-      cancelled = true
-    }
-  }, [sessionLoading, role, vendorId])
-
-  useEffect(() => {
-    if (initialLoading) return
-    loadIntakes()
-  }, [effectiveVendorId, filterFrom, filterTo, initialLoading, loadIntakes])
-
-  useEffect(() => {
-    if (initialLoading) return
-    loadStock()
-  }, [effectiveVendorId, initialLoading, loadStock])
 
   useEffect(() => {
     setStockPage(1)
@@ -301,7 +253,16 @@ export default function ReceivingPage() {
         reference: '',
         items: [{ product_id: '', quantity_received: 1 }],
       })
-      await Promise.all([loadIntakes(), loadStock()])
+      const [rows, stockRows] = await Promise.all([
+        intakeService.getAll({
+          vendor_id: effectiveVendorId,
+          from: filterFrom || undefined,
+          to: filterTo || undefined,
+        }),
+        intakeService.getStockByProduct(effectiveVendorId),
+      ])
+      setIntakes(Array.isArray(rows) ? rows : [])
+      setStock(Array.isArray(stockRows) ? stockRows : [])
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : 'Failed to record intake', 'error')
     } finally {
@@ -309,10 +270,10 @@ export default function ReceivingPage() {
     }
   }
 
-  const sessionPending = initialLoading || sessionLoading || role === null || (role === 'vendor' && !vendorId)
+  const sessionPending = !sessionReady
   const logColumns = isVendor ? 5 : 6
-  const showLogSkeleton = sessionPending || logRefreshing
-  const showStockSkeleton = sessionPending || stockRefreshing
+  const showLogSkeleton = sessionPending || intakesLoading
+  const showStockSkeleton = sessionPending || stockLoading
 
   return (
     <div className="page-container">

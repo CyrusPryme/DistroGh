@@ -29,6 +29,7 @@ import { requiresLiveCategoryChangeConfirmation } from '@/lib/products/category-
 import { settingsService } from '@/services/settings.service'
 import { CurrencyInputPrefix } from '@/components/shared/CurrencyInputPrefix'
 import { FormModal, FormModalBody, FormModalFooter } from '@/components/shared/FormModal'
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { useProductIntegrityCheck } from '@/hooks/useProductIntegrityCheck'
 
 const ADD_NEW_CATEGORY = '__new__'
@@ -97,6 +98,10 @@ export function ProductModal({
   const [categorySelect, setCategorySelect] = useState<string>('')
   const [categoryOptions, setCategoryOptions] = useState<string[]>([])
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [pendingCategorySave, setPendingCategorySave] = useState<ProductFormValues | null>(null)
+  // The category-confirm button saves outside react-hook-form's handleSubmit, so isSubmitting
+  // doesn't cover it — track it here to block a double-click from saving twice.
+  const [persisting, setPersisting] = useState(false)
   const initKeyRef = useRef<string | null>(null)
   const parentCategoriesRef = useRef(categories)
   parentCategoriesRef.current = categories
@@ -255,7 +260,26 @@ export function ProductModal({
     syncCategorySelect(current, categoryOptions)
   }, [open, categoryOptions, initialData?.category, prefillValues?.category, getValues])
 
+  const persistProduct = async (payload: ProductFormValues, categoryConfirmed: boolean) => {
+    if (persisting) return
+    setPersisting(true)
+    setSubmitError(null)
+    try {
+      await onSubmit({
+        ...payload,
+        ...(categoryConfirmed ? { category_change_confirmed: true } : {}),
+      } as ProductFormValues)
+      setPendingCategorySave(null)
+    } catch (e: unknown) {
+      setSubmitError(e instanceof Error ? e.message : 'Failed to save product')
+      setPendingCategorySave(null)
+    } finally {
+      setPersisting(false)
+    }
+  }
+
   return (
+    <>
     <FormModal
       open={open}
       onClose={onClose}
@@ -291,20 +315,11 @@ export function ProductModal({
               Boolean(initialData) &&
               requiresLiveCategoryChangeConfirmation({ existingCategory, incomingCategory })
             if (isRealCategoryChange) {
-              const ok = confirm(
-                `Changing this product's category will overwrite the existing category.\n\n"${existingCategory}" → "${incomingCategory}"\n\nContinue?`
-              )
-              if (!ok) return
+              setPendingCategorySave(payload)
+              return
             }
 
-            try {
-              await onSubmit({
-                ...payload,
-                ...(isRealCategoryChange ? { category_change_confirmed: true } : {}),
-              } as ProductFormValues)
-            } catch (e: unknown) {
-              setSubmitError(e instanceof Error ? e.message : 'Failed to save product')
-            }
+            await persistProduct(payload, false)
           },
           () => {
             setSubmitError('Please fix the highlighted fields above.')
@@ -660,5 +675,23 @@ export function ProductModal({
         </FormModalFooter>
       </form>
     </FormModal>
+    <ConfirmDialog
+      open={pendingCategorySave !== null}
+      title="Change this product's category?"
+      description={
+        pendingCategorySave
+          ? `This overwrites the existing category.\n\n"${initialData?.category ?? ''}" → "${pendingCategorySave.category ?? ''}"`
+          : ''
+      }
+      confirmLabel="Change category"
+      busy={isSubmitting || persisting}
+      onConfirm={() => {
+        if (pendingCategorySave) void persistProduct(pendingCategorySave, true)
+      }}
+      onClose={() => {
+        if (!isSubmitting && !persisting) setPendingCategorySave(null)
+      }}
+    />
+    </>
   )
 }

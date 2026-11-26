@@ -1,7 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { formatNumber } from '@/lib/utils'
+import { apiFetch } from '@/lib/api/client'
+import { useAsync } from '@/hooks/useAsync'
 
 type DBData = {
   database?: { db_size: string; db_name: string }
@@ -13,20 +15,11 @@ type DBData = {
 }
 
 export default function DatabaseMonitoringPage() {
-  const [data, setData] = useState<DBData | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { data, loading, error, reload: load } = useAsync(
+    () => apiFetch<DBData>('/api/developer/database'),
+    []
+  )
   const [tab, setTab] = useState<'tables' | 'indexes' | 'queries' | 'migrations'>('tables')
-
-  const load = async () => {
-    setLoading(true)
-    try {
-      const res = await fetch('/api/developer/database')
-      const json = await res.json()
-      if (json.success) setData(json.data)
-    } catch { /* ignore */ } finally { setLoading(false) }
-  }
-
-  useEffect(() => { load() }, [])
 
   const fmtDate = (d: string | null | undefined) => d ? new Date(d).toLocaleString() : '—'
 
@@ -44,6 +37,10 @@ export default function DatabaseMonitoringPage() {
         <button onClick={load} disabled={loading} className="btn-secondary">{loading ? '…' : 'Refresh'}</button>
       </div>
 
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      )}
+
       {/* Tabs */}
       <div className="flex gap-1 bg-slate-100 p-1 rounded-xl w-fit">
         {tabs.map(t => (
@@ -56,7 +53,7 @@ export default function DatabaseMonitoringPage() {
 
       {loading && !data ? (
         <p className="text-slate-400 text-center py-10">Loading database stats…</p>
-      ) : (
+      ) : data ? (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           {tab === 'tables' && (
             <table className="w-full text-sm">
@@ -144,7 +141,7 @@ export default function DatabaseMonitoringPage() {
             </table>
           )}
         </div>
-      )}
+      ) : null}
 
       {data?.checked_at && <p className="text-xs text-slate-400 text-center">Data captured at {new Date(data.checked_at).toLocaleString()}</p>}
     </div>
