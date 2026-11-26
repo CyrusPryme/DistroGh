@@ -1,8 +1,6 @@
 import ExcelJS from 'exceljs'
 import { ENTITY_LABELS } from '@/lib/migration/entities'
 import type { MigrationEntityType } from '@/lib/migration/types'
-import { parseFlexibleDate } from '@/lib/utils'
-
 export type MigrationTemplateRecord = {
   entity_type: string
   label: string
@@ -71,7 +69,6 @@ const MONTH_NAME_OPTIONS = [
 
 const DATA_ROW_COUNT = 250
 const HEADER_ROW = 1
-const SAMPLE_ROW = 2
 const FIRST_EDITABLE_ROW = 2
 const LAST_DATA_ROW = DATA_ROW_COUNT + 1
 
@@ -444,6 +441,21 @@ function templateHasColumn(template: MigrationTemplateRecord, columns: Set<strin
   return templateColumns(template).some((c) => columns.has(c))
 }
 
+const EXAMPLE_HEADING = 'Example record — for reference only (it is NOT on the Data sheet, so it will never be imported):'
+
+/**
+ * The example lives here, not on the Data sheet. The importer reads every non-empty Data row, and
+ * the old pre-filled row 2 used real vendor/product names from the system, so leaving it in
+ * silently imported a believable-looking fake record.
+ */
+function exampleRecordLines(template: MigrationTemplateRecord): string[][] {
+  const sample = template.sample_rows?.[0]
+  if (!sample) return []
+  const filled = templateColumns(template).filter((c) => sample[c] != null && String(sample[c]) !== '')
+  if (!filled.length) return []
+  return [[''], [EXAMPLE_HEADING], ...filled.map((c) => [`    ${c} = ${String(sample[c])}`])]
+}
+
 function buildInstructionsSheet(
   workbook: ExcelJS.Workbook,
   template: MigrationTemplateRecord,
@@ -463,7 +475,7 @@ function buildInstructionsSheet(
     ['Optional columns:', optional],
     [''],
     ['How to use:'],
-    ['1. Fill rows on the "Data" sheet. Row 2 (grey italics) is only an example but WILL be imported if left in — overwrite it with your first real record or delete the row.'],
+    ['1. Fill rows on the "Data" sheet, starting at row 2 (right under the header). The example below is for reference only.'],
     ['2. Use dropdowns where provided (momo_network, status, vendor_name, product_name, reason, etc.).'],
     ['3. Date columns accept any past date — click the cell for Excel\'s date picker, or type YYYY-MM-DD or DD/MM/YYYY.'],
     ['4. Ghana phones: exactly 10 digits starting with 0 (e.g. 0243222222).'],
@@ -504,6 +516,7 @@ function buildInstructionsSheet(
           ['destination_reference: free-text warehouse or distribution point name when destination_type is not BRANCH.'],
         ]
       : []),
+    ...exampleRecordLines(template),
     [''],
     [`Entity type for upload: ${template.entity_type}`],
   ]
@@ -512,7 +525,7 @@ function buildInstructionsSheet(
     const r = sheet.getRow(i + 1)
     r.getCell(1).value = row[0]
     if (i === 0) r.font = { bold: true, size: 14 }
-    if (row[0]?.startsWith('Required') || row[0]?.startsWith('Optional')) {
+    if (row[0]?.startsWith('Required') || row[0]?.startsWith('Optional') || row[0] === EXAMPLE_HEADING) {
       r.font = { bold: true }
     }
   })
@@ -561,59 +574,7 @@ function populateTemplateSheets(
     }
   })
 
-  const sample = template.sample_rows?.[0] ?? {}
-  const sampleRow = dataSheet.getRow(SAMPLE_ROW)
-  columns.forEach((key, idx) => {
-    const val = sample[key]
-    const cell = sampleRow.getCell(idx + 1)
-    if (val !== undefined && val !== null) {
-      if (isPhoneColumn(key)) {
-        cell.value = String(val)
-        cell.numFmt = '@'
-      } else if (VENDOR_NAME_COLUMNS.has(key) && options?.vendorNames?.length) {
-        cell.value = options.vendorNames.includes(String(val))
-          ? String(val)
-          : options.vendorNames[0]
-      } else if (
-        allowsSupermarketReferenceDropdown(template.entity_type, key) &&
-        SUPERMARKET_NAME_COLUMNS.has(key) &&
-        options?.supermarketNames?.length
-      ) {
-        cell.value = options.supermarketNames.includes(String(val))
-          ? String(val)
-          : options.supermarketNames[0]
-      } else if (
-        allowsSupermarketReferenceDropdown(template.entity_type, key) &&
-        SUPERMARKET_BRANCH_COLUMNS.has(key) &&
-        options?.supermarketBranchLabels?.length
-      ) {
-        cell.value = options.supermarketBranchLabels.includes(String(val))
-          ? String(val)
-          : options.supermarketBranchLabels[0]
-      } else if (template.entity_type === 'products' && CATEGORY_COLUMNS.has(key) && options?.categoryNames?.length) {
-        cell.value = options.categoryNames.includes(String(val)) ? String(val) : options.categoryNames[0]
-      } else if (template.entity_type !== 'products' && PRODUCT_NAME_COLUMNS.has(key) && options?.productNames?.length) {
-        cell.value = options.productNames.includes(String(val))
-          ? String(val)
-          : options.productNames[0]
-      } else if (getValidation(template.entity_type, key, options)?.kind === 'date') {
-        // Checks getValidation() (not just the generic FIELD_VALIDATIONS dict) so entity-specific
-        // date overrides — e.g. sales.report_month — get the same real-Date sample formatting as
-        // every other date column, not a bare, inconsistent-looking text string.
-        // Store as a real date (not the raw "2024-01-15" string) so it renders through the
-        // yyyy-mm-dd numFmt applied below exactly like a value the user would enter themselves.
-        // parseFlexibleDate (not the native Date constructor) so a day-first sample value is
-        // never misread the same way an admin's typed DD/MM/YYYY entry could be.
-        const parsed = parseFlexibleDate(String(val))
-        cell.value = parsed ?? (val as string | number)
-        cell.numFmt = 'yyyy-mm-dd'
-      } else {
-        cell.value = val as string | number
-      }
-    }
-  })
-  sampleRow.font = { italic: true, color: { argb: 'FF64748B' } }
-
+  // The Data sheet is deliberately left empty below the header — see exampleRecordLines().
   columns.forEach((key, idx) => {
     const colIndex = idx + 1
     const validation = getValidation(template.entity_type, key, options)

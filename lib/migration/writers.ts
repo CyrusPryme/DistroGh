@@ -1,11 +1,11 @@
 import type { PoolClient } from 'pg'
 import type { MigrationEntityType } from '@/lib/migration/types'
 import { toSqlDate, normalizeSaleMonthPeriod, roundMoney } from '@/lib/utils'
-import { normalizeMomoNetwork } from '@/lib/migration/normalize'
+import { normalizeMomoNetwork, parsePayoutStatus, parseVendorStatus } from '@/lib/migration/normalize'
 import { resolveVendorPhones } from '@/lib/migration/vendor-fields'
 import { resolveCategoryChange } from '@/lib/migration/category'
 import { resolveDeliveryDestination } from '@/lib/migration/delivery-destination'
-import { findExistingProvenance, recordProvenance } from '@/lib/migration/provenance'
+import { findExistingProvenance, provenanceCacheKey, recordProvenance } from '@/lib/migration/provenance'
 import { writeMigrationAudit } from '@/lib/migration/audit'
 import { resolveHistoricalTransportCost } from '@/lib/migration/transport-cost'
 import { confirmHistoricalDeliveryRun } from '@/lib/migration/historical-delivery-confirm'
@@ -31,6 +31,8 @@ export type WriterContext = {
   allowNewCategoryCreation?: boolean
   /** file_id -> { checksum, sheet } for cross-project idempotency + provenance. */
   fileMeta?: Map<string, { checksum: string; sheet: string }>
+  /** Optional chunk-level idempotency lookup (provenanceCacheKey -> production_id). */
+  provenancePrefetch?: Map<string, string | null>
 }
 
 function dataOf(row: StagingRow): Record<string, unknown> {
@@ -60,6 +62,14 @@ async function checkIdempotency(
 ): Promise<string | null> {
   const meta = row.file_id ? ctx.fileMeta?.get(row.file_id) : undefined
   if (!meta) return null
+  if (ctx.provenancePrefetch) {
+    // Chunk-level lookup already done (see runImportChunk) — no per-row query.
+    return (
+      ctx.provenancePrefetch.get(
+        provenanceCacheKey({ sourceFileChecksum: meta.checksum, sourceSheet: meta.sheet, sourceRowNumber: row.row_number })
+      ) ?? null
+    )
+  }
   const existing = await findExistingProvenance(client, {
     entityType: entity,
     sourceFileChecksum: meta.checksum,
@@ -88,7 +98,7 @@ async function markProvenance(
   })
 }
 
-const IDEMPOTENT_ENTITIES: Set<MigrationEntityType> = new Set([
+export const IDEMPOTENT_ENTITIES: Set<MigrationEntityType> = new Set([
   'deliveries', 'sales', 'intakes', 'returns', 'deductions', 'payouts',
 ])
 
@@ -153,22 +163,27 @@ async function writeRow(
         )
         return { productionId: existing.rows[0].id, action: 'update' }
       }
+      const vendorStatus = parseVendorStatus(d.status) ?? 'active'
       const ins = await client.query(
         `INSERT INTO public.vendors
           (name, momo_number, momo_network, default_commission, status,
            contact_phone, description, access_mode, contact_person_name, report_delivery_notes,
-           login_email, initial_password)
-         VALUES ($1,$2,$3,$4,'active',$5,$6,'admin_managed',$7,$8,NULL,NULL)
+           login_email, initial_password, suspended_reason)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'admin_managed',$8,$9,NULL,NULL,$10)
          RETURNING id`,
         [
           name,
           momoNumber,
           momoNetwork,
           n(d.commission_rate ?? d.default_commission, 10),
+          // The template's status dropdown is honoured at creation (it used to be ignored and
+          // every migrated vendor came in 'active').
+          vendorStatus,
           contactPhone,
           description,
           contactPerson || null,
           reportNotes,
+          vendorStatus === 'suspended' ? 'manual' : null,
         ]
       )
       return { productionId: ins.rows[0].id, action: 'create' }
@@ -261,7 +276,15 @@ async function writeRow(
       }
 
       const vendorPrice = n(d.vendor_price)
-      const selling = n(d.supermarket_selling_price, vendorPrice)
+      // The template also offers markup_amount (Distro's add-on over the vendor price). It used to
+      // be ignored; honour it only when no explicit shop price was given, so the shop price stays
+      // the single source of truth when both are present.
+      const hasShopPrice = s(d.supermarket_selling_price) !== ''
+      const markupInput = s(d.markup_amount) !== '' ? Math.max(0, n(d.markup_amount)) : null
+      const selling =
+        !hasShopPrice && markupInput != null
+          ? roundMoney(vendorPrice + markupInput)
+          : n(d.supermarket_selling_price, vendorPrice)
       const markup = Math.max(0, selling - vendorPrice)
       const sellingPrice = selling > 0 ? selling : vendorPrice + markup
       const ins = await client.query(
@@ -398,7 +421,7 @@ async function writeRow(
       if (!payoutDateStr) throw new Error('Payout missing payout_date/week_start')
       const weekStart = toSqlDate(s(d.week_start) || payoutDateStr)
       const weekEnd = toSqlDate(s(d.week_end) || weekStart)
-      const status = s(d.status) || 'completed'
+      const status = parsePayoutStatus(d.status) ?? 'completed'
       const ins = await client.query(
         `INSERT INTO public.payouts
           (vendor_id, amount_due, amount_paid, week_start, week_end, status, momo_txn_id, payout_date)
@@ -437,6 +460,11 @@ async function writeRow(
           [s(d.supermarket_name), s(d.branch)]
         )
         supermarketId = sm.rows[0]?.id ?? null
+      }
+      if (!supermarketId && s(d.supermarket_name)) {
+        // A supermarket was named but matches nothing — never silently file it elsewhere.
+        // (validate.ts reports this as RETURN_SUPERMARKET_NOT_FOUND before import.)
+        throw new Error(`Return supermarket "${s(d.supermarket_name)}" not found`)
       }
       if (!supermarketId) {
         const any = await client.query(
@@ -490,9 +518,11 @@ async function writeRow(
          WHERE id = $1`,
         [
           vendorId,
-          s(d.paid_at) || null,
-          s(d.expires_at) || null,
-          d.years_paid != null ? n(d.years_paid) : null,
+          // toSqlDate: the template accepts DD/MM/YYYY, which Postgres would reject (or misread)
+          // if handed over raw. Validation already confirmed these parse.
+          s(d.paid_at) ? toSqlDate(s(d.paid_at)) : null,
+          s(d.expires_at) ? toSqlDate(s(d.expires_at)) : null,
+          s(d.years_paid) ? n(d.years_paid) : null,
         ]
       )
       return { productionId: vendorId, action: 'update' }
@@ -513,7 +543,11 @@ async function writeRow(
            fda_certificate_acquired_date = COALESCE($2::date, fda_certificate_acquired_date),
            fda_certificate_expiry_date = COALESCE($3::date, fda_certificate_expiry_date)
          WHERE id = $1`,
-        [vendorId, s(d.fda_certificate_acquired_date) || null, s(d.fda_certificate_expiry_date) || null]
+        [
+          vendorId,
+          s(d.fda_certificate_acquired_date) ? toSqlDate(s(d.fda_certificate_acquired_date)) : null,
+          s(d.fda_certificate_expiry_date) ? toSqlDate(s(d.fda_certificate_expiry_date)) : null,
+        ]
       )
       return { productionId: vendorId, action: 'update' }
     }

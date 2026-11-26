@@ -122,15 +122,40 @@ describe('template-xlsx — date columns accept genuine past dates', () => {
     const dataSheet = wb.getWorksheet('Data')!
     const colIndex = intakesTemplate.required_columns.indexOf('received_date') + 1
     expect(dataSheet.getCell(2, colIndex).numFmt).toBe('yyyy-mm-dd')
-    // The pre-filled sample row itself is a real Date, not the raw "2024-01-15" string.
-    expect(dataSheet.getCell(2, colIndex).value).toBeInstanceOf(Date)
+    // The Data sheet is left empty — the example lives on the Instructions sheet, so nothing here
+    // can be imported by accident.
+    expect(dataSheet.getCell(2, colIndex).value).toBeNull()
+  })
+
+  it('leaves the Data sheet empty below the header and shows the example on the Instructions sheet instead', async () => {
+    const buf = await buildMigrationTemplateWorkbook(intakesTemplate, {
+      vendorNames: ['Real Vendor Ltd'],
+      productNames: ['Real Product'],
+    })
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(buf as any)
+    const dataSheet = wb.getWorksheet('Data')!
+    let populatedBelowHeader = 0
+    dataSheet.eachRow({ includeEmpty: false }, (row, n) => {
+      if (n > 1 && row.hasValues) populatedBelowHeader++
+    })
+    expect(populatedBelowHeader).toBe(0)
+
+    const text: string[] = []
+    wb.getWorksheet('Instructions')!.eachRow((row) => text.push(String(row.getCell(1).value ?? '')))
+    expect(text.some((l) => l.includes('Example record') && l.includes('NOT on the Data sheet'))).toBe(true)
+    expect(text.some((l) => l.includes('vendor_name = Acme Foods'))).toBe(true)
+    expect(text.some((l) => l.includes('quantity = 100'))).toBe(true)
+    // The example is the template's own sample text, never a real vendor/product from the system.
+    expect(text.some((l) => l.includes('Real Vendor Ltd = ') || l.includes('= Real Vendor Ltd'))).toBe(false)
+    expect(text.some((l) => l.includes('= Real Product'))).toBe(false)
   })
 
   // sales.report_month only has a 'date' kind via ENTITY_FIELD_OVERRIDES, not the generic
   // FIELD_VALIDATIONS dict used by every other date column — a prior check here only looked at
   // FIELD_VALIDATIONS, so report_month's sample row silently fell through to plain text instead
   // of a real formatted date like every other date column on every other template.
-  it('an entity-specific date override (sales.report_month) also gets a real-Date sample row, not plain text', async () => {
+  it('an entity-specific date override (sales.report_month) is pre-formatted as a date like every other date column', async () => {
     const salesTemplate: MigrationTemplateRecord = {
       entity_type: 'sales',
       label: 'Sales',
@@ -155,7 +180,7 @@ describe('template-xlsx — date columns accept genuine past dates', () => {
     const dataSheet = wb.getWorksheet('Data')!
     const colIndex = salesTemplate.required_columns.indexOf('report_month') + 1
     expect(dataSheet.getCell(2, colIndex).numFmt).toBe('yyyy-mm-dd')
-    expect(dataSheet.getCell(2, colIndex).value).toBeInstanceOf(Date)
+    expect(dataSheet.getCell(2, colIndex).value).toBeNull()
   })
 })
 

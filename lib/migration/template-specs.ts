@@ -12,7 +12,8 @@ export const CANONICAL_MIGRATION_TEMPLATE_SPECS: TemplateColumnSpec[] = [
   {
     entity_type: 'categories',
     required_columns: ['name'],
-    optional_columns: ['description'],
+    // 'description' was dropped (db/migrations/047_*): public.categories has no such column.
+    optional_columns: [],
   },
   {
     entity_type: 'vendors',
@@ -95,7 +96,8 @@ export const CANONICAL_MIGRATION_TEMPLATE_SPECS: TemplateColumnSpec[] = [
   {
     entity_type: 'vendor_documents',
     required_columns: ['vendor_name'],
-    optional_columns: ['fda_certificate_acquired_date', 'fda_certificate_expiry_date', 'notes'],
+    // 'notes' was dropped (db/migrations/047_*): there is nowhere to store it.
+    optional_columns: ['fda_certificate_acquired_date', 'fda_certificate_expiry_date'],
   },
 ]
 

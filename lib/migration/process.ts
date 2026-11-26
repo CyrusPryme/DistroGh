@@ -4,12 +4,12 @@ import { listMigrationFiles } from '@/lib/migration/files'
 import { parseAllActiveFiles } from '@/lib/migration/parse'
 import { validateMigrationStaging } from '@/lib/migration/validate'
 import { claimNextJob, updateJobProgress } from '@/lib/migration/jobs'
-import { importStagingRow } from '@/lib/migration/writers'
+import { importStagingRow, IDEMPOTENT_ENTITIES } from '@/lib/migration/writers'
 import { updateMigrationProject, getMigrationProject, isMigrationAborted } from '@/lib/migration/projects'
 import { writeMigrationAudit } from '@/lib/migration/audit'
 import type { MigrationEntityType } from '@/lib/migration/types'
 import { refreshFinancialDiscrepancies } from '@/lib/migration/financial-integrity'
-import { clearProvenanceForMigration } from '@/lib/migration/provenance'
+import { clearProvenanceForMigration, prefetchProvenance } from '@/lib/migration/provenance'
 import { migrationProgressForStage } from '@/lib/migration/lifecycle'
 
 /**
@@ -136,6 +136,24 @@ async function runImportChunk(pool: Pool, jobId: string, migrationId: string, en
 
   try {
     await client.query('BEGIN')
+
+    // Idempotency ledger: one lookup for the whole chunk instead of one per row.
+    let provenancePrefetch: Map<string, string | null> | undefined
+    if (IDEMPOTENT_ENTITIES.has(entityType)) {
+      const keys = rows.flatMap((r) => {
+        const meta = r.file_id ? fileMeta.get(String(r.file_id)) : undefined
+        return meta
+          ? [{ sourceFileChecksum: meta.checksum, sourceSheet: meta.sheet, sourceRowNumber: Number(r.row_number) }]
+          : []
+      })
+      provenancePrefetch = await prefetchProvenance(client, entityType, keys)
+    }
+
+    // Staging rows are marked imported in one statement after the loop (same transaction) rather
+    // than one UPDATE per row.
+    const importedStagingIds: string[] = []
+    const importedProductionIds: string[] = []
+
     for (const row of rows) {
       try {
         const result = await importStagingRow(
@@ -151,19 +169,21 @@ async function runImportChunk(pool: Pool, jobId: string, migrationId: string, en
             intended_action: row.intended_action,
             production_id: row.production_id,
           },
-          { migrationId, batchTag: jobId.slice(0, 8), actorId: project?.approved_by ?? project?.created_by ?? null, fileMeta }
+          {
+            migrationId,
+            batchTag: jobId.slice(0, 8),
+            actorId: project?.approved_by ?? project?.created_by ?? null,
+            fileMeta,
+            provenancePrefetch,
+          }
         )
         if (result.action === 'create') created++
         if (result.action === 'update') updated++
         if (result.action === 'skip') skipped++
         if (result.productionId) {
           productionIds.push(result.productionId)
-          await client.query(
-            `UPDATE public.migration_staging_rows
-             SET production_id = $2, imported_at = now(), import_phase = $3, updated_at = now()
-             WHERE id = $1`,
-            [row.id, result.productionId, entityType]
-          )
+          importedStagingIds.push(row.id)
+          importedProductionIds.push(result.productionId)
         }
         lastRow = row.row_number
       } catch (e) {
@@ -175,6 +195,16 @@ async function runImportChunk(pool: Pool, jobId: string, migrationId: string, en
         }
         throw e
       }
+    }
+
+    if (importedStagingIds.length) {
+      await client.query(
+        `UPDATE public.migration_staging_rows AS t
+         SET production_id = v.production_id, imported_at = now(), import_phase = $3, updated_at = now()
+         FROM unnest($1::uuid[], $2::uuid[]) AS v(id, production_id)
+         WHERE t.id = v.id`,
+        [importedStagingIds, importedProductionIds, entityType]
+      )
     }
 
     await client.query(

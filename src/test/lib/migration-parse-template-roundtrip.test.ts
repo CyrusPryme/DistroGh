@@ -1,3 +1,4 @@
+import ExcelJS from 'exceljs'
 import { describe, expect, it } from 'vitest'
 import { buildMigrationTemplateWorkbook, buildAllMigrationTemplatesWorkbook, type MigrationTemplateRecord } from '@/lib/migration/template-xlsx'
 import { parseWorkbook } from '@/lib/migration/parse'
@@ -40,15 +41,30 @@ describe('Migration template round-trip — download template, fill in Data shee
     expect(parsed.columns).toEqual([
       'name', 'momo_number', 'momo_network', 'contact_phone', 'contact_person_name', 'commission_rate',
     ])
-    // The single pre-filled sample row must come through as real, usable vendor data —
-    // never the instructional text from Sheet 1.
-    expect(parsed.rows).toHaveLength(1)
+    // A freshly downloaded template has nothing importable — the example is on the Instructions
+    // sheet, so uploading it untouched can never create a believable-looking fake record, and the
+    // instructional text from Sheet 1 never leaks in as data.
+    expect(parsed.rows).toHaveLength(0)
+  })
+
+  it('rows the admin types into the Data sheet come through as real data', async () => {
+    const buf = await buildMigrationTemplateWorkbook(vendorTemplate)
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(buf as any)
+    const data = wb.getWorksheet('Data')!
+    data.getRow(2).values = ['Kofi Traders', '0244123456', 'MTN', '0302123456', 'Ama Mensah', 10]
+    data.getRow(3).values = ['Efua Foods', '0201234567', 'Vodafone']
+    const filled = Buffer.from(await wb.xlsx.writeBuffer())
+
+    const parsed = await parseWorkbook(filled)
+    expect(parsed.rows).toHaveLength(2)
     expect(parsed.rows[0]).toMatchObject({
-      name: 'Acme Foods',
+      name: 'Kofi Traders',
       momo_number: '0244123456',
       momo_network: 'MTN',
       commission_rate: 10,
     })
+    expect(parsed.rows[1]).toMatchObject({ name: 'Efua Foods', momo_network: 'Vodafone' })
   })
 
   it('a filled-in vendor Data sheet is then correctly auto-detected as "vendors" (not "sales")', async () => {

@@ -13,9 +13,47 @@ Add an entry whenever work is deferred; move to "Done" (or delete) once shipped.
   `migrations.at(-1)`, so the card says `Latest: 001_init.sql`. Fix: read `migrations[0]` (or
   reverse the query). Found 2026-11-26 during a regression sweep; not caused by that day's work.
 
+### Migration 047 written but not applied
+- `db/migrations/047_migration_templates_drop_ignored_columns.sql` removes `categories.description`
+  and `vendor_documents.notes` from the template rows (the importer has nowhere to store them).
+  `template-specs.ts` already reflects it. Run `npm run db:migrate` to apply to production.
+
+### Opening balances template cannot import
+- `opening_balances` rows validate but the writer deliberately throws
+  `OPENING_BALANCES_REQUIRE_EXPLICIT_POLICY` and process.ts counts them as skipped, so the template
+  is staging-only until an explicit commit policy exists. Decide whether to build that or hide the
+  template.
+
+### Import still does one INSERT (and some lookups) per row
+- Import chunks now pre-fetch the idempotency ledger and mark staging rows in one statement, and
+  validation writes in batches of 250, but writers still insert row by row (sales also re-reads the
+  product price per row; provenance rows are inserted one at a time). Worth batching if a very large
+  sales import is slow against Neon — cache pricing per chunk and multi-row insert provenance.
+
 ---
 
 ## Done
+
+### Migration template example moved off the Data sheet (2026-11-26)
+- Downloaded templates used to pre-fill row 2 of the Data sheet with an example built from the first
+  real vendor/product/supermarket; the parser imports every non-empty row, so leaving it in imported
+  a believable fake record. The Data sheet is now header-only and the example is listed on the
+  Instructions sheet ("Example record - for reference only"). The combined "all templates" workbook
+  has no example (it has no Instructions sheet per entity) - add one there if admins ask.
+### Migration templates vs importer agreement (2026-11-26)
+- Validation now rejects what the database would reject and previously rolled back a whole
+  250-row chunk: unknown vendor/payout `status`, `years_paid` outside 1-20 or non-integer,
+  unparseable service-charge / FDA dates, and a second open (pending/processing) payout for a
+  vendor (unique index `payouts_one_open_per_vendor`).
+- Returns: a named supermarket that matches nothing is now an error (it used to be silently filed
+  against the first supermarket); a blank supermarket is a warning.
+- Writers now honour template columns that were silently ignored: vendor `status` (at creation),
+  product `markup_amount` (when no shop price is given). Service-charge / FDA writers convert
+  DD/MM/YYYY via `toSqlDate` instead of passing raw text to Postgres.
+- Validation performance: per-row staging UPDATEs batched (250 per statement), product lookup by id
+  map, delivery destination lookups cached per distinct destination.
+- Import performance: idempotency ledger pre-fetched per chunk; staging rows marked imported in one
+  statement.
 
 ### Sales import history crash and batch counts
 - **Shipped:** 2026-11-26

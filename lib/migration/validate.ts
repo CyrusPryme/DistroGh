@@ -1,6 +1,13 @@
 import type { Pool } from 'pg'
 import type { MigrationEntityType } from '@/lib/migration/types'
-import { normalizeMomoNetwork, momoNetworkWasNormalized } from '@/lib/migration/normalize'
+import {
+  normalizeMomoNetwork,
+  momoNetworkWasNormalized,
+  parseVendorStatus,
+  parsePayoutStatus,
+  VENDOR_STATUSES,
+  PAYOUT_STATUSES,
+} from '@/lib/migration/normalize'
 import {
   normalizeSalesRowData,
   isSupermarketPaidMarker,
@@ -144,6 +151,19 @@ export function validateRow(
           message: `momo_network "${str(data.momo_network)}" will be imported as ${normalized.momo_network}`,
         })
       }
+      // vendors.status has a CHECK constraint — an unrecognised value would fail the insert and
+      // roll back the whole import chunk, so reject it here instead.
+      if (str(data.status)) {
+        const status = parseVendorStatus(data.status)
+        if (!status) {
+          errors.push({
+            code: 'INVALID_STATUS',
+            message: `status "${str(data.status)}" must be one of: ${VENDOR_STATUSES.join(', ')}`,
+          })
+        } else {
+          normalized.status = status
+        }
+      }
       if (str(data.login_email) || str(data.email)) {
         warnings.push({
           code: 'ADMIN_MANAGED_NO_LOGIN',
@@ -281,6 +301,60 @@ export function validateRow(
       } else if (!parseDate(data.payout_date) && !parseDate(data.week_start)) {
         errors.push({ code: 'INVALID_DATE', message: 'payout_date/week_start is not a valid date' })
       }
+      // payouts.status has a CHECK constraint — reject unknown values here rather than failing
+      // (and rolling back) the whole import chunk.
+      let payoutStatus: string = 'completed'
+      if (str(data.status)) {
+        const parsed = parsePayoutStatus(data.status)
+        if (!parsed) {
+          errors.push({
+            code: 'INVALID_STATUS',
+            message: `status "${str(data.status)}" must be one of: ${PAYOUT_STATUSES.join(', ')}`,
+          })
+        } else {
+          payoutStatus = parsed
+          normalized.status = parsed
+        }
+      }
+      const due = num(data.amount_due)
+      if (payoutStatus === 'completed' && amt != null && due != null && roundMoney(amt) < roundMoney(due)) {
+        // Developer reconciliation sums 'completed' payouts as money actually paid out.
+        warnings.push({
+          code: 'PAYOUT_COMPLETED_UNDERPAID',
+          message: `status is completed but amount_paid (GHS ${roundMoney(amt).toFixed(2)}) is less than amount_due (GHS ${roundMoney(due).toFixed(2)}) — use pending/processing, or correct the amounts`,
+        })
+      }
+      break
+    }
+    case 'service_charges': {
+      requireField('vendor_name', 'Vendor name')
+      for (const field of ['paid_at', 'expires_at'] as const) {
+        if (str(data[field]) && !parseDate(data[field])) {
+          errors.push({ code: 'INVALID_DATE', message: `${field} is not a valid date` })
+        }
+      }
+      if (str(data.years_paid)) {
+        const years = num(data.years_paid)
+        // vendors.service_charge_years_paid CHECK is 1..20 and integer.
+        if (years == null || !Number.isInteger(years) || years < 1 || years > 20) {
+          errors.push({ code: 'INVALID_YEARS_PAID', message: 'years_paid must be a whole number from 1 to 20' })
+        }
+      }
+      if (!str(data.paid_at) && !str(data.expires_at) && !str(data.years_paid)) {
+        warnings.push({ code: 'NOTHING_TO_IMPORT', message: 'paid_at, expires_at and years_paid are all blank — this row changes nothing' })
+      }
+      break
+    }
+    case 'vendor_documents': {
+      requireField('vendor_name', 'Vendor name')
+      for (const field of ['fda_certificate_acquired_date', 'fda_certificate_expiry_date'] as const) {
+        if (str(data[field]) && !parseDate(data[field])) {
+          errors.push({ code: 'INVALID_DATE', message: `${field} is not a valid date` })
+        }
+      }
+      if (!str(data.fda_certificate_acquired_date) && !str(data.fda_certificate_expiry_date)) {
+        warnings.push({ code: 'NOTHING_TO_IMPORT', message: 'Both FDA certificate dates are blank — this row changes nothing' })
+      }
       break
     }
     case 'opening_balances': {
@@ -369,6 +443,22 @@ export async function validateMigrationStaging(
   const productByVendorAndName = new Map(
     (products as ProductRow[]).map((p) => [`${p.vendor_id}::${p.name}`, p])
   )
+  const productById = new Map((products as ProductRow[]).map((p) => [p.id, p]))
+
+  // Vendors that already have an open (pending/processing, balance remaining) payout. The unique
+  // index payouts_one_open_per_vendor (migration 043) rejects a second one, which would fail the
+  // insert and roll back the whole import chunk — so a clash is caught here as a row error.
+  const { rows: openPayoutVendors } = await pool.query(
+    `SELECT DISTINCT vendor_id FROM public.payouts
+     WHERE deleted_at IS NULL AND status IN ('pending','processing')
+       AND amount_due > coalesce(amount_paid, 0)`
+  )
+  const vendorsWithOpenPayout = new Set<string>(openPayoutVendors.map((r: { vendor_id: string }) => r.vendor_id))
+  const vendorsOpenPayoutInUpload = new Set<string>()
+
+  // The same supermarket name/branch lookup is repeated for most delivery rows in a file —
+  // resolve each distinct destination once instead of once per row.
+  const destinationCache = new Map<string, Awaited<ReturnType<typeof resolveDeliveryDestination>>>()
 
   const { rows: stagedProductRows } = await pool.query(
     `SELECT raw_data, corrections FROM public.migration_staging_rows WHERE migration_id = $1 AND entity_type = 'products'`,
@@ -406,6 +496,12 @@ export async function validateMigrationStaging(
     branch: string | null
     store_code: string | null
   }>
+  // Same exact (case-insensitive) name + branch key the returns/deliveries writers match on.
+  const supermarketByNameBranch = new Map<string, string>()
+  for (const sm of supermarkets) {
+    const key = `${sm.name.toLowerCase()}::${(sm.branch ?? '').toLowerCase()}`
+    if (!supermarketByNameBranch.has(key)) supermarketByNameBranch.set(key, sm.id)
+  }
 
   // Earliest known date per product this stock was ever received/delivered — lets a Deliveries
   // row be flagged if it's dated before that product was ever received (intakes), and a
@@ -454,6 +550,52 @@ export async function validateMigrationStaging(
   let warningCount = 0
   const seenKeys = new Map<string, string>()
 
+  // One UPDATE per row meant one network round trip per row (thousands for a sales file against a
+  // remote database). Rows are written in batches of STAGING_UPDATE_BATCH with a single statement.
+  const STAGING_UPDATE_BATCH = 250
+  const pendingUpdates: Array<{
+    id: string
+    normalized: string
+    status: string
+    errors: string
+    warnings: string
+    suggestions: string
+    resolved: string
+    productionRef: string | null
+    infos: string
+  }> = []
+  const flushStagingUpdates = async () => {
+    if (!pendingUpdates.length) return
+    const batch = pendingUpdates.splice(0, pendingUpdates.length)
+    await pool.query(
+      `UPDATE public.migration_staging_rows AS t
+       SET normalized_data = v.normalized_data::jsonb,
+           validation_status = v.validation_status,
+           errors = v.errors::jsonb,
+           warnings = v.warnings::jsonb,
+           infos = v.infos::jsonb,
+           match_suggestions = v.match_suggestions::jsonb,
+           resolved_refs = v.resolved_refs::jsonb,
+           intended_action = CASE WHEN v.production_ref IS NOT NULL THEN 'update' ELSE 'create' END,
+           updated_at = now()
+       FROM unnest(
+         $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::uuid[], $9::text[]
+       ) AS v(id, normalized_data, validation_status, errors, warnings, match_suggestions, resolved_refs, production_ref, infos)
+       WHERE t.id = v.id`,
+      [
+        batch.map((b) => b.id),
+        batch.map((b) => b.normalized),
+        batch.map((b) => b.status),
+        batch.map((b) => b.errors),
+        batch.map((b) => b.warnings),
+        batch.map((b) => b.suggestions),
+        batch.map((b) => b.resolved),
+        batch.map((b) => b.productionRef),
+        batch.map((b) => b.infos),
+      ]
+    )
+  }
+
   for (const row of staging) {
     const entity = row.entity_type as MigrationEntityType
     const raw = { ...(row.raw_data as object), ...(row.corrections as object) } as Record<string, unknown>
@@ -487,6 +629,14 @@ export async function validateMigrationStaging(
         if (id) {
           resolved.vendor_id = id
           suggestions.push({ id, label: str(data.name), confidence: 100 })
+          // The vendor writer only fills contact/MoMo/description/notes on an existing vendor;
+          // status and commission are set at creation only. Say so instead of ignoring silently.
+          if (str(data.status) || str(data.commission_rate)) {
+            warnings.push({
+              code: 'EXISTING_VENDOR_SETTINGS_KEPT',
+              message: `Vendor "${str(data.name)}" already exists — its status and commission rate are not changed by a migration (change them on the vendor page)`,
+            })
+          }
         }
       } else if (vn && vendorByName.has(vn)) {
         resolved.vendor_id = vendorByName.get(vn)!
@@ -517,7 +667,7 @@ export async function validateMigrationStaging(
       if (pid) {
         resolved.product_id = pid
         infos.push({ code: 'PRODUCT_MATCHED', message: 'Existing product matched' })
-        const fromProduct = (products as ProductRow[]).find((p) => p.id === pid)
+        const fromProduct = productById.get(pid)
         if (entity === 'sales' && !resolved.vendor_id && fromProduct?.vendor_id) {
           resolved.vendor_id = fromProduct.vendor_id
           infos.push({ code: 'VENDOR_FROM_PRODUCT', message: 'Vendor resolved from matched product' })
@@ -630,7 +780,17 @@ export async function validateMigrationStaging(
     // Historical delivery destination + transport cost: never an ERROR unless the row is
     // otherwise unsafe (bad product/qty/date, handled in validateRow above).
     if (entity === 'deliveries' && !errors.length) {
-      const destination = await resolveDeliveryDestination(pool, data)
+      const destKey = JSON.stringify([
+        str(data.supermarket_name || data.name || data.store).toLowerCase(),
+        str(data.branch).toLowerCase(),
+        str(data.destination_type),
+        str(data.destination_reference || data.warehouse_name || data.warehouse),
+      ])
+      let destination = destinationCache.get(destKey)
+      if (!destination) {
+        destination = await resolveDeliveryDestination(pool, data)
+        destinationCache.set(destKey, destination)
+      }
       if (destination.supermarketId) resolved.supermarket_id = destination.supermarketId
       if (destination.destinationType === 'UNKNOWN_HISTORICAL') {
         warnings.push({
@@ -649,6 +809,46 @@ export async function validateMigrationStaging(
           code: 'DELIVERY_TRANSPORT_COST_MISSING',
           message: 'Historical transport cost missing — will be recorded as "Not Recorded (Historical)", not zero.',
         })
+      }
+    }
+
+    // Returns: the writer matches supermarket_name + branch exactly and, before this check, fell
+    // back to an arbitrary supermarket when nothing matched — silently filing the return (and its
+    // stock effect) against the wrong store. Resolve it here so the writer uses the same answer.
+    if (entity === 'returns' && !errors.length) {
+      const smName = str(data.supermarket_name)
+      if (smName) {
+        const matched = supermarketByNameBranch.get(`${smName.toLowerCase()}::${str(data.branch).toLowerCase()}`)
+        if (matched) {
+          resolved.supermarket_id = matched
+        } else {
+          errors.push({
+            code: 'RETURN_SUPERMARKET_NOT_FOUND',
+            message: `No supermarket matches "${smName}"${str(data.branch) ? ` / "${str(data.branch)}"` : ''} — pick a supermarket and branch that exist in the system`,
+          })
+        }
+      } else {
+        warnings.push({
+          code: 'RETURN_SUPERMARKET_DEFAULTED',
+          message: 'No supermarket given — the return will be filed against the first supermarket in the system. Add supermarket_name and branch if you know them.',
+        })
+      }
+    }
+
+    // Payouts: at most one open payout per vendor (see vendorsWithOpenPayout above).
+    if (entity === 'payouts' && !errors.length && resolved.vendor_id) {
+      const payoutStatus = parsePayoutStatus(data.status) ?? 'completed'
+      const paid = roundMoney(num(data.amount_paid ?? data.amount) ?? 0)
+      const due = roundMoney(num(data.amount_due) ?? paid)
+      if ((payoutStatus === 'pending' || payoutStatus === 'processing') && due > paid) {
+        if (vendorsWithOpenPayout.has(resolved.vendor_id) || vendorsOpenPayoutInUpload.has(resolved.vendor_id)) {
+          errors.push({
+            code: 'OPEN_PAYOUT_CONFLICT',
+            message: 'This vendor already has an open (pending/processing) payout with a balance remaining — only one is allowed per vendor. Mark this one completed or settle the existing one first.',
+          })
+        } else {
+          vendorsOpenPayoutInUpload.add(resolved.vendor_id)
+        }
       }
     }
 
@@ -683,31 +883,20 @@ export async function validateMigrationStaging(
     if (errors.length) errorCount++
     if (warnings.length) warningCount++
 
-    await pool.query(
-      `UPDATE public.migration_staging_rows
-       SET normalized_data = $2::jsonb,
-           validation_status = $3,
-           errors = $4::jsonb,
-           warnings = $5::jsonb,
-           infos = $9::jsonb,
-           match_suggestions = $6::jsonb,
-           resolved_refs = $7::jsonb,
-           intended_action = CASE WHEN $8::uuid IS NOT NULL THEN 'update' ELSE 'create' END,
-           updated_at = now()
-       WHERE id = $1`,
-      [
-        row.id,
-        JSON.stringify(normalized),
-        status,
-        JSON.stringify(errors),
-        JSON.stringify(warnings),
-        JSON.stringify(suggestions),
-        JSON.stringify(resolved),
-        resolved.vendor_id || resolved.product_id || null,
-        JSON.stringify(infos),
-      ]
-    )
+    pendingUpdates.push({
+      id: row.id,
+      normalized: JSON.stringify(normalized),
+      status,
+      errors: JSON.stringify(errors),
+      warnings: JSON.stringify(warnings),
+      suggestions: JSON.stringify(suggestions),
+      resolved: JSON.stringify(resolved),
+      productionRef: resolved.vendor_id || resolved.product_id || null,
+      infos: JSON.stringify(infos),
+    })
+    if (pendingUpdates.length >= STAGING_UPDATE_BATCH) await flushStagingUpdates()
   }
+  await flushStagingUpdates()
 
   const validation_status = errorCount > 0 ? 'failed' : warningCount > 0 ? 'warnings' : 'passed'
   const status = errorCount > 0 ? 'awaiting_correction' : 'ready'
