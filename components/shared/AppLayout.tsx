@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
   LayoutDashboard, Users, Package, ShoppingCart, Upload,
-  CreditCard, BarChart3, LogOut, Menu, ChevronRight, ChevronDown,
+  CreditCard, BarChart3, LogOut, Menu, ChevronRight, ChevronDown, ChevronUp,
   Building2, RotateCcw, Inbox, Truck, Store, Layers, FileText, HelpCircle, User, MessageCircle, PowerOff, Settings,
   Shield, UserCog, KeyRound, ScrollText,
   Crown, BadgeDollarSign, Scale, ClipboardList, CalendarRange, HeartPulse, ArchiveRestore,
@@ -19,6 +19,13 @@ import { payoutService } from '@/services/payout.service'
 import { ServiceChargeBanner } from '@/components/vendors/ServiceChargeBanner'
 import { DistroGHLogo } from '@/components/shared/DistroGHLogo'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { useSessionContext } from '@/lib/client/session-context'
 import type { ServiceChargeBanner as ServiceChargeBannerData } from '@/lib/vendor-service-charge'
 
@@ -498,39 +505,74 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         )}
       </nav>
 
-      {/* Footer - compact */}
-      <div className="p-3 border-t border-slate-100 space-y-1">
-        {(userRole === 'vendor' || userRole === 'admin') && (
-          <Link
-            href="/dashboard/support"
-            onClick={() => setSidebarOpen(false)}
-            className={cn('sidebar-link w-full', collapsed && 'justify-center px-2', (pathname === '/dashboard/support' || pathname.startsWith('/dashboard/support/')) && 'active')}
-            title={collapsed ? 'Contact / Support' : undefined}
-          >
-            <HelpCircle className="w-3.5 h-3.5" />
-            {!collapsed && 'Contact / Support'}
-          </Link>
-        )}
-        {userRole && (
-          <Link
-            href={profileHref}
-            onClick={() => setSidebarOpen(false)}
-            className={cn('sidebar-link w-full', collapsed && 'justify-center px-2', isProfileActive && 'active')}
-            title={collapsed ? 'Profile' : undefined}
-          >
-            <User className="w-3.5 h-3.5" />
-            {!collapsed && 'Profile'}
-          </Link>
-        )}
-        <button
-          type="button"
-          onClick={() => { setSidebarOpen(false); handleLogout() }}
-          className={cn('sidebar-link w-full text-slate-500 hover:bg-red-50 hover:text-red-600', collapsed && 'justify-center px-2')}
-          title={collapsed ? 'Sign Out' : undefined}
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          {!collapsed && 'Sign Out'}
-        </button>
+      {/* Footer - one account button; Support, Profile and Sign Out open upward from it */}
+      <div className="p-3 border-t border-slate-100">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className={cn(
+                'group w-full flex items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors',
+                'hover:bg-slate-100 data-[state=open]:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+                collapsed && 'justify-center px-1'
+              )}
+              title={collapsed ? 'Account' : undefined}
+              aria-label="Account menu"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-100 text-xs font-bold text-brand-700">
+                {(displayName || userEmail || '?').charAt(0).toUpperCase()}
+              </span>
+              {!collapsed && (
+                <>
+                  <span className="flex-1 min-w-0 truncate text-xs font-medium text-slate-700">
+                    {displayName || userEmail || 'Account'}
+                  </span>
+                  <ChevronUp className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform group-data-[state=open]:rotate-180" />
+                </>
+              )}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-56 p-1.5">
+            {(userRole === 'vendor' || userRole === 'admin') && (
+              <DropdownMenuItem asChild className="cursor-pointer text-xs">
+                <Link
+                  href="/dashboard/support"
+                  onClick={() => setSidebarOpen(false)}
+                  className={cn(
+                    (pathname === '/dashboard/support' || pathname.startsWith('/dashboard/support/')) &&
+                      'bg-brand-50 text-brand-700 font-semibold'
+                  )}
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  Contact / Support
+                </Link>
+              </DropdownMenuItem>
+            )}
+            {userRole && (
+              <DropdownMenuItem asChild className="cursor-pointer text-xs">
+                <Link
+                  href={profileHref}
+                  onClick={() => setSidebarOpen(false)}
+                  className={cn(isProfileActive && 'bg-brand-50 text-brand-700 font-semibold')}
+                >
+                  <User className="w-3.5 h-3.5" />
+                  Profile
+                </Link>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              className="cursor-pointer text-xs text-slate-600 focus:bg-red-50 focus:text-red-600"
+              onSelect={() => {
+                setSidebarOpen(false)
+                handleLogout()
+              }}
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   )
