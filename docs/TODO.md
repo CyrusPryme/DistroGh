@@ -24,6 +24,12 @@ Add an entry whenever work is deferred; move to "Done" (or delete) once shipped.
   is staging-only until an explicit commit policy exists. Decide whether to build that or hide the
   template.
 
+### Per-branch return cap in vendor balances may under-deduct returns
+- `reporting.vendor_balances` (migration 042) caps returns per (vendor, product, supermarket) pair
+  against settled sales. Palace returns are all filed against SPINTEX (the warehouse), but sales
+  can sit on other Palace branches, so the cap can hide part of a return. Possible link to the 6
+  vendors with a small negative balance; not investigated. Noted 2026-12-04.
+
 ### Import still does one INSERT (and some lookups) per row
 - Import chunks now pre-fetch the idempotency ledger and mark staging rows in one statement, and
   validation writes in batches of 250, but writers still insert row by row (sales also re-reads the
@@ -33,6 +39,24 @@ Add an entry whenever work is deferred; move to "Done" (or delete) once shipped.
 ---
 
 ## Done
+
+### Returns migration: blank branch, reversal rows, exclude row (2026-12-04)
+- An admin's returns sheet (PALACE, no branch column) failed on every row after the Nov 26
+  validation tightening. Now: a blank branch resolves to the chain's only outlet, or for Palace to
+  SPINTEX (the warehouse; `CENTRAL_BRANCH_BY_CHAIN` in `lib/supermarket-match.ts`); any other
+  multi-branch chain with a blank branch is still an error that lists the branch names. Chain and
+  branch matching ignore case, spacing and punctuation.
+- Negative-quantity rows that reverse an earlier return (same product, reason and quantity, earlier
+  date - `lib/migration/return-reversals.ts`) are skipped together with the return they cancel;
+  an unpaired negative row is still an error. Skipped rows use `intended_action = 'skip'`, which
+  reconcile and the import job count now exclude.
+- Reasons are matched case-insensitively ("Expired"); anything unrecognised is filed as `other` and
+  the original wording is kept in `reason_notes`. Possible duplicates of an existing return are warned.
+- Writer no longer falls back to an arbitrary supermarket. Wizard: "Exclude row" / "Include row
+  again" button and an "Excluded" filter on the validation stage (actions `exclude_row` /
+  `include_row`, which re-validate straight away). Tests: `src/test/lib/migration-returns.test.ts`.
+- Dry run of the real validator against the admin's project (rolled-back transaction): 0 errors,
+  8 rows skipped, 2 duplicate warnings, 30 importing - the admin only needs to click Re-validate.
 
 ### Migration template example moved off the Data sheet (2026-11-26)
 - Downloaded templates used to pre-fill row 2 of the Data sheet with an example built from the first

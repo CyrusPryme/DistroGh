@@ -42,3 +42,20 @@ export function parsePayoutStatus(raw: unknown): PayoutStatus | null {
   const v = String(raw ?? '').trim().toLowerCase()
   return (PAYOUT_STATUSES as readonly string[]).includes(v) ? (v as PayoutStatus) : null
 }
+
+export const RETURN_REASONS = ['expired', 'defective_product', 'defective_packaging', 'other'] as const
+export type ReturnReason = (typeof RETURN_REASONS)[number]
+
+/**
+ * Map a spreadsheet return reason to the product_returns.reason check values, ignoring case and
+ * spacing ("Expired", "defective product"). `exact` is false when the text had to be mapped to
+ * 'other' because it is not one of the known reasons (e.g. "Return") - callers keep the original
+ * wording in the notes so it is not lost.
+ */
+export function normalizeReturnReason(raw: unknown): { reason: ReturnReason; exact: boolean; original: string } {
+  const original = String(raw ?? '').trim()
+  const v = original.toLowerCase().replace(/[\s-]+/g, '_')
+  if ((RETURN_REASONS as readonly string[]).includes(v)) return { reason: v as ReturnReason, exact: true, original }
+  if (v === 'expiry' || v === 'expire') return { reason: 'expired', exact: true, original }
+  return { reason: 'other', exact: v === '', original }
+}

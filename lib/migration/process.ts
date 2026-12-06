@@ -264,7 +264,12 @@ async function runReconcile(pool: Pool, migrationId: string) {
   const { rows } = await pool.query(
     `SELECT entity_type,
             COUNT(*) AS total,
-            COUNT(*) FILTER (WHERE validation_status IN ('valid','warning','corrected')) AS expected,
+            COUNT(*) FILTER (
+              WHERE validation_status IN ('valid','warning','corrected') AND intended_action <> 'skip'
+            ) AS expected,
+            COUNT(*) FILTER (
+              WHERE validation_status IN ('valid','warning','corrected') AND intended_action = 'skip'
+            ) AS skipped,
             COUNT(*) FILTER (WHERE production_id IS NOT NULL) AS imported
      FROM public.migration_staging_rows
      WHERE migration_id = $1
@@ -281,15 +286,24 @@ async function runReconcile(pool: Pool, migrationId: string) {
   for (const r of rows) {
     const total = Number(r.total)
     const expected = Number(r.expected)
+    const skipped = Number(r.skipped)
     const imported = Number(r.imported)
     // A migration with staged rows that were never validated (expected === 0 despite rows
     // existing) must never read as "balanced" — that is exactly the bug where Start Import
     // finds nothing eligible, enqueues no import jobs, and the migration falsely completes
     // having imported zero rows. Distinguish it explicitly from a genuine 0-expected/0-imported
     // no-op (which can't occur here since GROUP BY only returns entities with staged rows).
-    const status = total > 0 && expected === 0 ? 'unvalidated' : expected === imported ? 'balanced' : 'mismatch'
+    // Rows deliberately skipped (cancelled reversal pairs, admin exclusions) are validated rows that
+    // are never imported, so they are not expected; but if *nothing* is eligible and the rest of the
+    // rows are not all accounted for as skipped, the data was never validated.
+    const status =
+      total > 0 && expected === 0 && skipped < total
+        ? 'unvalidated'
+        : expected === imported
+          ? 'balanced'
+          : 'mismatch'
     if (status !== 'balanced') allBalanced = false
-    reconciliation[r.entity_type] = { total, expected, imported, status }
+    reconciliation[r.entity_type] = { total, expected, skipped, imported, status }
   }
 
   await updateMigrationProject(pool, migrationId, {
@@ -459,7 +473,8 @@ export async function processMigrationJobs(pool: Pool, opts?: { maxJobs?: number
           const { rows } = await pool.query(
             `SELECT COUNT(*)::int AS c FROM public.migration_staging_rows
              WHERE migration_id = $1 AND entity_type = $2 AND production_id IS NULL
-               AND validation_status IN ('valid','warning','corrected')`,
+               AND validation_status IN ('valid','warning','corrected')
+               AND intended_action <> 'skip'`,
             [job.migration_id, entity]
           )
           await updateJobProgress(pool, job.id, { total_records: rows[0].c })

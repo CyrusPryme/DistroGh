@@ -10,7 +10,7 @@ import { needsMigrationRetry, needsRevalidation, migrationProgressForStage } fro
 import { CANONICAL_IMPORT_ORDER } from '@/lib/migration/entities'
 import type { MigrationEntityType } from '@/lib/migration/types'
 import { writeMigrationAudit } from '@/lib/migration/audit'
-import { countStagingRowsMissingProductId } from '@/lib/migration/validate'
+import { countStagingRowsMissingProductId, validateMigrationStaging } from '@/lib/migration/validate'
 
 type Action =
   | 'analyse'
@@ -26,6 +26,8 @@ type Action =
   | 'archive'
   | 'process'
   | 'correct_row'
+  | 'exclude_row'
+  | 'include_row'
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
@@ -65,6 +67,39 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         details: { row_id: rowId },
       })
       return NextResponse.json({ success: true })
+    }
+
+    if (action === 'exclude_row' || action === 'include_row') {
+      const rowId = String(body.row_id || '')
+      const exclude = action === 'exclude_row'
+      // Already-imported rows are history, not something to exclude from an import.
+      const res = await pool.query(
+        exclude
+          ? `UPDATE public.migration_staging_rows
+             SET corrections = corrections || '{"__exclude": true}'::jsonb, updated_at = now()
+             WHERE id = $1 AND migration_id = $2 AND production_id IS NULL`
+          : `UPDATE public.migration_staging_rows
+             SET corrections = corrections - '__exclude', updated_at = now()
+             WHERE id = $1 AND migration_id = $2 AND production_id IS NULL`,
+        [rowId, id]
+      )
+      if (!res.rowCount) {
+        return NextResponse.json(
+          { success: false, error: 'Row not found, or it has already been imported' },
+          { status: 404 }
+        )
+      }
+      await writeMigrationAudit(pool, {
+        migrationId: id,
+        actorId: session.user_id,
+        action: exclude ? 'migration.row_excluded' : 'migration.row_included',
+        stage: 5,
+        details: { row_id: rowId },
+      })
+      // Counts, error totals and skip state all derive from validation — refresh it now rather
+      // than leave the project showing stale numbers until someone remembers to re-validate.
+      const result = await validateMigrationStaging(pool, id, session.user_id)
+      return NextResponse.json({ success: true, data: result })
     }
 
     if (action === 'preview') {

@@ -21,6 +21,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     }
     if (status === 'issues') {
       where.push(`validation_status IN ('error', 'warning')`)
+    } else if (status === 'skipped') {
+      // Rows left out of the import: cancelled reversal pairs and rows an admin excluded.
+      where.push(`intended_action = 'skip'`)
     } else if (status) {
       params.push(status)
       where.push(`validation_status = $${params.length}`)

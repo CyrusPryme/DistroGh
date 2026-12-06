@@ -234,6 +234,31 @@ export default function MigrationWizardPage() {
     await loadStaging('error')
   }
 
+  const excludeRow = async (row: StagingRow, exclude: boolean) => {
+    setBusyLabel({ label: 'Re-validating…' })
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/migrations/${id}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: exclude ? 'exclude_row' : 'include_row', row_id: row.id }),
+      })
+      const j = await res.json()
+      if (!j.success) throw new Error(j.error || 'Could not update the row')
+      setToast({
+        type: 'success',
+        message: exclude ? `Row ${row.row_number} excluded from the import` : `Row ${row.row_number} will be imported again`,
+      })
+      await load()
+      await loadStaging(stage === 5 ? stagingFilter : undefined)
+    } catch (e) {
+      setToast({ type: 'error', message: e instanceof Error ? e.message : 'Could not update the row' })
+    } finally {
+      setBusy(false)
+      setBusyLabel(null)
+    }
+  }
+
   const stage = project?.current_stage ?? 1
   const importJobs = useMemo(() => jobs.filter((j) => j.job_type === 'import'), [jobs])
   const cancelReasonText = project?.error_summary?.cancel_reason
@@ -648,6 +673,7 @@ export default function MigrationWizardPage() {
           onStagingFilter={setStagingFilter}
           onReload={() => loadStaging(stage === 5 ? stagingFilter : undefined)}
           onCorrect={correctRow}
+          onExclude={excludeRow}
           busy={busy}
           onValidate={() => runAction('validate')}
           onPreview={() => runAction('preview')}

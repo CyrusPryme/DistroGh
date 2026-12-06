@@ -1,7 +1,12 @@
 import type { PoolClient } from 'pg'
 import type { MigrationEntityType } from '@/lib/migration/types'
 import { toSqlDate, normalizeSaleMonthPeriod, roundMoney } from '@/lib/utils'
-import { normalizeMomoNetwork, parsePayoutStatus, parseVendorStatus } from '@/lib/migration/normalize'
+import {
+  normalizeMomoNetwork,
+  normalizeReturnReason,
+  parsePayoutStatus,
+  parseVendorStatus,
+} from '@/lib/migration/normalize'
 import { resolveVendorPhones } from '@/lib/migration/vendor-fields'
 import { resolveCategoryChange } from '@/lib/migration/category'
 import { resolveDeliveryDestination } from '@/lib/migration/delivery-destination'
@@ -461,20 +466,16 @@ async function writeRow(
         )
         supermarketId = sm.rows[0]?.id ?? null
       }
-      if (!supermarketId && s(d.supermarket_name)) {
-        // A supermarket was named but matches nothing — never silently file it elsewhere.
-        // (validate.ts reports this as RETURN_SUPERMARKET_NOT_FOUND before import.)
-        throw new Error(`Return supermarket "${s(d.supermarket_name)}" not found`)
-      }
+      // validate.ts always resolves the supermarket (exact match, or the chain's warehouse outlet
+      // when no branch is given) into resolved_refs. Never fall back to "some" supermarket here —
+      // that used to file returns against whichever outlet happened to sort first.
       if (!supermarketId) {
-        const any = await client.query(
-          `SELECT id FROM public.supermarkets WHERE deleted_at IS NULL ORDER BY created_at LIMIT 1`
+        throw new Error(
+          `Return supermarket${s(d.supermarket_name) ? ` "${s(d.supermarket_name)}"` : ''} could not be resolved — re-validate the migration`
         )
-        supermarketId = any.rows[0]?.id
       }
-      if (!supermarketId) throw new Error('Return missing supermarket')
-      const allowed = new Set(['expired', 'defective_product', 'defective_packaging', 'other'])
-      const reason = allowed.has(s(d.reason)) ? s(d.reason) : 'other'
+      const reasonResult = normalizeReturnReason(d.reason)
+      const reason = reasonResult.reason
       // unit_price from product vendor_price
       const priceRes = await client.query(
         `SELECT vendor_price FROM public.products WHERE id = $1`,
@@ -494,7 +495,9 @@ async function writeRow(
           unitPrice,
           toSqlDate(returnDateStr),
           reason,
-          s(d.notes) || `migration:${ctx.migrationId}`,
+          [s(d.notes), !reasonResult.exact ? `Reason: ${reasonResult.original}` : '']
+            .filter(Boolean)
+            .join(' — ') || `migration:${ctx.migrationId}`,
         ]
       )
       return { productionId: ins.rows[0].id, action: 'create' }

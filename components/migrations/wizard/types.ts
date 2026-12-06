@@ -64,6 +64,8 @@ export type MigrationStagingRow = {
   infos: Array<{ code: string; message: string }>
   normalized_data: Record<string, unknown>
   corrections: Record<string, unknown>
+  intended_action?: string
+  production_id?: string | null
 }
 
-export type StagingFilter = 'error' | 'warning' | 'issues'
+export type StagingFilter = 'error' | 'warning' | 'issues' | 'skipped'

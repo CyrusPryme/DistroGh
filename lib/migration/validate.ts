@@ -5,6 +5,7 @@ import {
   momoNetworkWasNormalized,
   parseVendorStatus,
   parsePayoutStatus,
+  normalizeReturnReason,
   VENDOR_STATUSES,
   PAYOUT_STATUSES,
 } from '@/lib/migration/normalize'
@@ -13,7 +14,8 @@ import {
   isSupermarketPaidMarker,
   resolveHistoricalSaleAmounts,
 } from '@/lib/migration/sales-fields'
-import { matchSupermarketByBranch } from '@/lib/supermarket-match'
+import { matchSupermarketByBranch, onlyChainName, resolveSupermarketReference } from '@/lib/supermarket-match'
+import { pairReturnReversals } from '@/lib/migration/return-reversals'
 import { validateVendorPhones } from '@/lib/migration/vendor-fields'
 import { writeMigrationAudit } from '@/lib/migration/audit'
 import { updateMigrationProject } from '@/lib/migration/projects'
@@ -482,7 +484,7 @@ export async function validateMigrationStaging(
   )
 
   const { rows: staging } = await pool.query(
-    `SELECT id, entity_type, raw_data, corrections
+    `SELECT id, entity_type, raw_data, corrections, row_number
      FROM public.migration_staging_rows WHERE migration_id = $1`,
     [migrationId]
   )
@@ -496,11 +498,45 @@ export async function validateMigrationStaging(
     branch: string | null
     store_code: string | null
   }>
-  // Same exact (case-insensitive) name + branch key the returns/deliveries writers match on.
-  const supermarketByNameBranch = new Map<string, string>()
-  for (const sm of supermarkets) {
-    const key = `${sm.name.toLowerCase()}::${(sm.branch ?? '').toLowerCase()}`
-    if (!supermarketByNameBranch.has(key)) supermarketByNameBranch.set(key, sm.id)
+  // A blank chain on a returns row is only unambiguous when the system has a single chain.
+  const onlyChain = onlyChainName(supermarkets)
+
+  // Returns: pair reversal rows with the originals they cancel, and load the returns already in the
+  // system so a row repeating one of them can be flagged (duplicate protection elsewhere only
+  // recognises the same uploaded file).
+  const returnStaging = staging.filter((r: { entity_type: string }) => r.entity_type === 'returns')
+  const returnInfo = new Map<
+    string,
+    { productKey: string; reason: string; quantity: number; date: string; rowNumber: number }
+  >()
+  for (const r of returnStaging) {
+    const d = { ...(r.raw_data as object), ...(r.corrections as object) } as Record<string, unknown>
+    const qty = num(d.quantity ?? d.qty)
+    const dateRaw = str(d.return_date)
+    if (qty == null || !dateRaw || !parseDate(dateRaw)) continue
+    returnInfo.set(r.id, {
+      productKey: str(d.barcode || d.code || d.product_name || d.product).toLowerCase(),
+      reason: normalizeReturnReason(d.reason).reason,
+      quantity: qty,
+      date: toSqlDate(dateRaw),
+      rowNumber: Number(r.row_number),
+    })
+  }
+  const reversalPairing = pairReturnReversals([...returnInfo].map(([id, v]) => ({ id, ...v })))
+  const existingReturnKeys = new Set<string>()
+  if (returnStaging.length) {
+    const { rows: existingReturns } = await pool.query(
+      `SELECT product_id, supermarket_id, return_date::text AS d, quantity_returned
+       FROM public.product_returns WHERE deleted_at IS NULL`
+    )
+    for (const r of existingReturns as Array<{
+      product_id: string
+      supermarket_id: string
+      d: string
+      quantity_returned: number
+    }>) {
+      existingReturnKeys.add(`${r.product_id}|${r.supermarket_id}|${String(r.d).slice(0, 10)}|${r.quantity_returned}`)
+    }
   }
 
   // Earliest known date per product this stock was ever received/delivered — lets a Deliveries
@@ -563,6 +599,7 @@ export async function validateMigrationStaging(
     resolved: string
     productionRef: string | null
     infos: string
+    intendedAction: 'create' | 'update' | 'skip'
   }> = []
   const flushStagingUpdates = async () => {
     if (!pendingUpdates.length) return
@@ -576,11 +613,11 @@ export async function validateMigrationStaging(
            infos = v.infos::jsonb,
            match_suggestions = v.match_suggestions::jsonb,
            resolved_refs = v.resolved_refs::jsonb,
-           intended_action = CASE WHEN v.production_ref IS NOT NULL THEN 'update' ELSE 'create' END,
+           intended_action = v.intended_action,
            updated_at = now()
        FROM unnest(
-         $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::uuid[], $9::text[]
-       ) AS v(id, normalized_data, validation_status, errors, warnings, match_suggestions, resolved_refs, production_ref, infos)
+         $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::uuid[], $9::text[], $10::text[]
+       ) AS v(id, normalized_data, validation_status, errors, warnings, match_suggestions, resolved_refs, production_ref, infos, intended_action)
        WHERE t.id = v.id`,
       [
         batch.map((b) => b.id),
@@ -592,6 +629,7 @@ export async function validateMigrationStaging(
         batch.map((b) => b.resolved),
         batch.map((b) => b.productionRef),
         batch.map((b) => b.infos),
+        batch.map((b) => b.intendedAction),
       ]
     )
   }
@@ -601,6 +639,48 @@ export async function validateMigrationStaging(
     const raw = { ...(row.raw_data as object), ...(row.corrections as object) } as Record<string, unknown>
     const data = entity === 'sales' ? normalizeSalesRowData(raw) : raw
     const { errors, warnings, normalized } = validateRow(entity, data)
+
+    // Rows that must not be imported: excluded by an admin, or one half of a returns reversal pair.
+    // Their own errors no longer matter — nothing is written for them.
+    const skipReason = (() => {
+      if ((row.corrections as Record<string, unknown> | null)?.__exclude === true) {
+        return 'Excluded from this import by an admin'
+      }
+      if (entity === 'returns') {
+        const original = reversalPairing.reversalToOriginal.get(row.id)
+        if (original) {
+          return `Reversal of row ${returnInfo.get(original)?.rowNumber} — the two rows cancel out, so neither is imported`
+        }
+        const reversal = reversalPairing.originalToReversal.get(row.id)
+        if (reversal) {
+          return `Cancelled by reversal row ${returnInfo.get(reversal)?.rowNumber} — the two rows cancel out, so neither is imported`
+        }
+      }
+      return null
+    })()
+    if (skipReason) {
+      pendingUpdates.push({
+        id: row.id,
+        normalized: JSON.stringify(normalized),
+        status: 'valid',
+        errors: '[]',
+        warnings: '[]',
+        suggestions: '[]',
+        resolved: '{}',
+        productionRef: null,
+        infos: JSON.stringify([{ code: 'ROW_SKIPPED', message: skipReason }]),
+        intendedAction: 'skip',
+      })
+      if (pendingUpdates.length >= STAGING_UPDATE_BATCH) await flushStagingUpdates()
+      continue
+    }
+    if (entity === 'returns') {
+      const qtyIssue = errors.find((e) => e.code === 'INVALID_QTY')
+      if (qtyIssue && (num(data.quantity ?? data.qty) ?? 0) < 0) {
+        qtyIssue.message =
+          'Negative quantity, and no earlier return of the same product, quantity and reason was found to cancel — remove this row, or fix the quantity'
+      }
+    }
 
     // Duplicate detection within file/entity
     const dupKey = (() => {
@@ -812,26 +892,63 @@ export async function validateMigrationStaging(
       }
     }
 
-    // Returns: the writer matches supermarket_name + branch exactly and, before this check, fell
-    // back to an arbitrary supermarket when nothing matched — silently filing the return (and its
-    // stock effect) against the wrong store. Resolve it here so the writer uses the same answer.
+    // Returns: resolve the supermarket here so the writer uses exactly the same answer (it used to
+    // fall back to an arbitrary supermarket). Case, spacing and punctuation are ignored. A blank
+    // branch goes to the chain's central warehouse outlet (Palace → Spintex) or its only outlet.
     if (entity === 'returns' && !errors.length) {
-      const smName = str(data.supermarket_name)
-      if (smName) {
-        const matched = supermarketByNameBranch.get(`${smName.toLowerCase()}::${str(data.branch).toLowerCase()}`)
-        if (matched) {
-          resolved.supermarket_id = matched
+      const smName = str(data.supermarket_name) || onlyChain || ''
+      const smBranch = str(data.branch)
+      if (!smName) {
+        errors.push({
+          code: 'RETURN_SUPERMARKET_REQUIRED',
+          message: 'supermarket_name is required — more than one supermarket chain exists, so it cannot be assumed',
+        })
+      } else {
+        const ref = resolveSupermarketReference(smName, smBranch, supermarkets)
+        if (ref.supermarket) {
+          resolved.supermarket_id = ref.supermarket.id
+          if (ref.how !== 'exact') {
+            infos.push({
+              code: 'RETURN_SUPERMARKET_DEFAULTED',
+              message:
+                ref.how === 'central_default'
+                  ? `No branch given — filed under ${ref.supermarket.name} / ${ref.supermarket.branch} (the warehouse that distributes to the other branches)`
+                  : `No branch given — filed under ${ref.supermarket.name}${ref.supermarket.branch ? ` / ${ref.supermarket.branch}` : ''} (its only outlet)`,
+            })
+          }
+        } else if (ref.reason === 'chain_not_found') {
+          errors.push({ code: 'RETURN_SUPERMARKET_NOT_FOUND', message: `No supermarket named "${smName}" exists in the system` })
+        } else if (ref.reason === 'branch_not_found') {
+          errors.push({
+            code: 'RETURN_SUPERMARKET_NOT_FOUND',
+            message: `"${smName}" has no branch "${smBranch}" — branches: ${ref.candidates.join(', ')}`,
+          })
         } else {
           errors.push({
             code: 'RETURN_SUPERMARKET_NOT_FOUND',
-            message: `No supermarket matches "${smName}"${str(data.branch) ? ` / "${str(data.branch)}"` : ''} — pick a supermarket and branch that exist in the system`,
+            message: `Branch is required for "${smName}" — choose one of: ${ref.candidates.join(', ')}`,
           })
         }
-      } else {
-        warnings.push({
-          code: 'RETURN_SUPERMARKET_DEFAULTED',
-          message: 'No supermarket given — the return will be filed against the first supermarket in the system. Add supermarket_name and branch if you know them.',
+      }
+
+      const reasonCheck = normalizeReturnReason(data.reason)
+      if (!reasonCheck.exact) {
+        infos.push({
+          code: 'RETURN_REASON_MAPPED',
+          message: `Reason "${reasonCheck.original}" is not one of expired / defective_product / defective_packaging / other — imported as "other", original wording kept in the notes`,
         })
+      }
+
+      // A return already in the system with the same product, branch, date and quantity is most
+      // likely this same return entered earlier (e.g. via a different file).
+      const info = returnInfo.get(row.id)
+      if (info && resolved.product_id && resolved.supermarket_id) {
+        if (existingReturnKeys.has(`${resolved.product_id}|${resolved.supermarket_id}|${info.date}|${info.quantity}`)) {
+          warnings.push({
+            code: 'RETURN_POSSIBLE_DUPLICATE',
+            message: `A return of ${info.quantity} of this product on ${info.date} already exists for this branch — use Exclude row if this is the same return`,
+          })
+        }
       }
     }
 
@@ -893,6 +1010,7 @@ export async function validateMigrationStaging(
       resolved: JSON.stringify(resolved),
       productionRef: resolved.vendor_id || resolved.product_id || null,
       infos: JSON.stringify(infos),
+      intendedAction: resolved.vendor_id || resolved.product_id ? 'update' : 'create',
     })
     if (pendingUpdates.length >= STAGING_UPDATE_BATCH) await flushStagingUpdates()
   }

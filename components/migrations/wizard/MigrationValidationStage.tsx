@@ -13,6 +13,7 @@ export function MigrationValidationStage({
   onStagingFilter,
   onReload,
   onCorrect,
+  onExclude,
   busy,
   onValidate,
   onPreview,
@@ -25,6 +26,8 @@ export function MigrationValidationStage({
   onStagingFilter: (filter: StagingFilter) => void
   onReload: () => void
   onCorrect: (row: MigrationStagingRow, field: string, value: string) => void
+  /** Leave a row out of the import (or put it back). The page re-validates afterwards. */
+  onExclude: (row: MigrationStagingRow, exclude: boolean) => void
   busy: boolean
   onValidate: () => void
   onPreview: () => void
@@ -65,6 +68,7 @@ export function MigrationValidationStage({
                   ['error', 'Errors'],
                   ['warning', 'Warnings'],
                   ['issues', 'All issues'],
+                  ['skipped', 'Excluded'],
                 ] as const).map(([value, label]) => (
                   <button
                     key={value}
@@ -119,11 +123,12 @@ export function MigrationValidationStage({
                 <td>
                   <span className={cn(
                     'status-badge border',
-                    row.validation_status === 'error' ? 'bg-red-50 text-red-700 border-red-200'
-                      : row.validation_status === 'warning' ? 'bg-amber-50 text-amber-700 border-amber-200'
-                        : 'bg-brand-50 text-brand-700 border-brand-200'
+                    row.intended_action === 'skip' ? 'bg-slate-100 text-slate-600 border-slate-200'
+                      : row.validation_status === 'error' ? 'bg-red-50 text-red-700 border-red-200'
+                        : row.validation_status === 'warning' ? 'bg-amber-50 text-amber-700 border-amber-200'
+                          : 'bg-brand-50 text-brand-700 border-brand-200'
                   )}>
-                    {row.validation_status}
+                    {row.intended_action === 'skip' ? 'excluded' : row.validation_status}
                   </span>
                 </td>
                 <td className="text-xs text-slate-600 max-w-xs space-y-0.5">
@@ -158,7 +163,7 @@ export function MigrationValidationStage({
                         }}
                       />
                     </div>
-                  ) : (
+                  ) : row.entity_type === 'returns' ? null : (
                     <input
                       className="form-input !py-1 text-xs"
                       defaultValue={String(row.corrections?.name ?? row.normalized_data?.name ?? row.normalized_data?.vendor_name ?? '')}
@@ -168,6 +173,16 @@ export function MigrationValidationStage({
                       }}
                       placeholder="Inline correction"
                     />
+                  )}
+                  {row.production_id ? null : (
+                    <button
+                      type="button"
+                      className="btn-ghost text-xs mt-1"
+                      disabled={busy}
+                      onClick={() => onExclude(row, row.intended_action !== 'skip')}
+                    >
+                      {row.intended_action === 'skip' ? 'Include row again' : 'Exclude row'}
+                    </button>
                   )}
                 </td>
               </tr>
