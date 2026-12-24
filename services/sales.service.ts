@@ -59,6 +59,22 @@ export const salesService = {
     })
   },
 
+  async getImportCoverage(params: {
+    chain: string
+    supermarket_id?: string
+  }): Promise<{
+    last_report_month: string | null
+    last_period_label: string | null
+    imported_months: Array<{ report_month: string; row_count: number; total_sales: number }>
+    suggested_report_month: string
+  }> {
+    const qs = new URLSearchParams({ chain: params.chain })
+    if (params.supermarket_id) qs.set('supermarket_id', params.supermarket_id)
+    return apiFetch(`/api/sales/import-coverage?${qs}`, {
+      fallbackError: 'Failed to load last imported sales month',
+    })
+  },
+
   async getDashboardKPIs(range?: DateRangeFilter): Promise<DashboardKPIs> {
     const params = new URLSearchParams()
     withDateRange(params, range)

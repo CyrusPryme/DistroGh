@@ -1,8 +1,14 @@
 import { NextResponse } from 'next/server'
 import { getDbPool } from '@/lib/db'
 import { requirePermission } from '@/lib/auth/require'
-import { roundMoney, normalizeSaleMonthPeriod } from '@/lib/utils'
+import { roundMoney, normalizeSaleMonthPeriod, salesPeriodMonthKey } from '@/lib/utils'
 import { resolveProductPricing, assertSupermarketTotalNotStoredAsVendorDue } from '@/lib/product-pricing'
+import {
+  alreadyImportedMonthMessage,
+  conflictOutletLabel,
+  findExistingSalesForPeriod,
+  lockSalesImportPeriod,
+} from '@/lib/sales-import-coverage'
 import {
   loadActiveFeeConfigs,
   isDeveloperFeeEnabled,
@@ -78,6 +84,41 @@ export async function POST(req: Request) {
     if (existing.rowCount) {
       await client.query('rollback')
       return NextResponse.json({ success: false, error: 'Import batch already processed' }, { status: 409 })
+    }
+
+    const periods = new Set(sales.map((s) => normalizeSaleMonthPeriod(String(s.week_start)).week_start))
+    if (periods.size !== 1) {
+      await client.query('rollback')
+      return NextResponse.json(
+        { success: false, error: 'All rows must belong to the same report month' },
+        { status: 400 }
+      )
+    }
+    const weekStart = [...periods][0]
+    const supermarketIds = Array.from(new Set(sales.map((s) => String(s.supermarket_id).trim())))
+
+    await lockSalesImportPeriod(client, supermarketIds, weekStart)
+    const conflicts = await findExistingSalesForPeriod(client, supermarketIds, weekStart)
+    if (conflicts.length) {
+      await client.query('rollback')
+      const totalRows = conflicts.reduce((n, c) => n + c.row_count, 0)
+      const chainName = conflicts[0].chain_name
+      const outletLabel =
+        conflicts.length === 1
+          ? conflictOutletLabel(conflicts[0])
+          : `${chainName} (${conflicts.map((c) => c.branch || c.chain_name).join(', ')})`
+      return NextResponse.json(
+        {
+          success: false,
+          error: alreadyImportedMonthMessage({
+            chainName,
+            reportMonth: salesPeriodMonthKey(weekStart),
+            outletLabel,
+            rowCount: totalRows,
+          }),
+        },
+        { status: 409 }
+      )
     }
 
     const productIds = Array.from(new Set(sales.map((s) => String(s.product_id).trim())))

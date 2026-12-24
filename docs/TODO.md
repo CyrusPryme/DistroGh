@@ -40,6 +40,12 @@ Add an entry whenever work is deferred; move to "Done" (or delete) once shipped.
 
 ## Done
 
+### Sales import: last month, duplicate month block, history columns (2026-12-24)
+- Import Sales shows the last imported month for the chosen supermarket (and the next month to
+  import). Re-uploading a chain/outlet month that already has sales is blocked in the UI and in
+  `POST /api/sales/bulk-insert`. Sales Import History lists supermarket, report month (or month
+  range), row count and total sales, and is linked from the import page.
+
 ### Returns migration: blank branch, reversal rows, exclude row (2026-12-04)
 - An admin's returns sheet (PALACE, no branch column) failed on every row after the Nov 26
   validation tightening. Now: a blank branch resolves to the chain's only outlet, or for Palace to

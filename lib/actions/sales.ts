@@ -7,6 +7,10 @@ export interface ImportHistory {
   import_batch_id: string
   imported_at: string
   row_count: number
+  report_month: string | null
+  report_month_end: string | null
+  chain_names: string | null
+  total_sales: number
 }
 
 export async function deleteSalesBatch(batchId: string): Promise<{ success: boolean; error?: string }> {
@@ -76,11 +80,20 @@ export async function getImportHistory(): Promise<{ success: boolean; data?: Imp
       `
       -- One row per batch: deleteSalesBatch removes every sale with this import_batch_id, so the
       -- listed count must be the whole batch (a batch can be written in several chunks/timestamps).
-      select import_batch_id, max(imported_at) as imported_at, count(*)::int as row_count
-      from public.sales
-      where import_batch_id is not null
-      group by import_batch_id
-      order by max(imported_at) desc
+      select
+        s.import_batch_id,
+        max(s.imported_at) as imported_at,
+        count(*)::int as row_count,
+        min(to_char(s.week_start, 'YYYY-MM')) as report_month,
+        max(to_char(s.week_start, 'YYYY-MM')) as report_month_end,
+        string_agg(distinct sm.name, ', ' order by sm.name) as chain_names,
+        coalesce(sum(s.total_sales), 0)::float as total_sales
+      from public.sales s
+      left join public.supermarkets sm on sm.id = s.supermarket_id
+      where s.import_batch_id is not null
+        and s.deleted_at is null
+      group by s.import_batch_id
+      order by max(s.imported_at) desc
       `
     )
     return {
@@ -90,6 +103,10 @@ export async function getImportHistory(): Promise<{ success: boolean; data?: Imp
         // pg returns timestamptz as a Date; the page expects (and formats) an ISO string.
         imported_at: r.imported_at instanceof Date ? r.imported_at.toISOString() : String(r.imported_at),
         row_count: Number(r.row_count),
+        report_month: r.report_month ? String(r.report_month) : null,
+        report_month_end: r.report_month_end ? String(r.report_month_end) : null,
+        chain_names: r.chain_names ? String(r.chain_names) : null,
+        total_sales: Number(r.total_sales ?? 0),
       })),
     }
   } catch (error: unknown) {

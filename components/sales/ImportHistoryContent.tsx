@@ -4,7 +4,7 @@ import { useEffect, useState, useMemo } from 'react'
 import Link from 'next/link'
 import { Trash2, Loader2, AlertCircle, RefreshCw } from 'lucide-react'
 import { getImportHistory, deleteSalesBatch, type ImportHistory } from '@/lib/actions/sales'
-import { formatDate, cn } from '@/lib/utils'
+import { formatDate, formatGHS, formatReportMonth, cn } from '@/lib/utils'
 import { PaginationBar, getPageSlice, DEFAULT_PAGE_SIZE } from '@/components/shared/PaginationBar'
 import { usePageSize } from '@/hooks/usePageSize'
 import { PageToast } from '@/components/shared/PageToast'
@@ -138,8 +138,11 @@ export function ImportHistoryContent({
               <thead>
                 <tr>
                   <th>Date / time</th>
-                  <th>Batch ID</th>
+                  <th>Supermarket</th>
+                  <th>Report month</th>
                   <th>Total rows</th>
+                  <th>Total sales</th>
+                  <th>Batch ID</th>
                   <th className="text-right">Actions</th>
                 </tr>
               </thead>
@@ -153,14 +156,29 @@ export function ImportHistoryContent({
                       </div>
                     </td>
                     <td>
-                      <code className="px-2 py-1 bg-slate-100 text-slate-700 text-xs rounded font-mono">
-                        {item.import_batch_id}
-                      </code>
+                      <span className="text-sm text-slate-900">{item.chain_names || '—'}</span>
+                    </td>
+                    <td>
+                      <span className="text-sm text-slate-900">
+                        {!item.report_month
+                          ? '—'
+                          : item.report_month_end && item.report_month_end !== item.report_month
+                            ? `${formatReportMonth(item.report_month)} – ${formatReportMonth(item.report_month_end)}`
+                            : formatReportMonth(item.report_month)}
+                      </span>
                     </td>
                     <td>
                       <span className="status-badge border bg-brand-50 text-brand-700 border-brand-200">
                         {item.row_count} rows
                       </span>
+                    </td>
+                    <td>
+                      <span className="text-sm font-medium text-slate-800">{formatGHS(item.total_sales)}</span>
+                    </td>
+                    <td>
+                      <code className="px-2 py-1 bg-slate-100 text-slate-700 text-xs rounded font-mono">
+                        {item.import_batch_id}
+                      </code>
                     </td>
                     <td className="text-right">
                       <button

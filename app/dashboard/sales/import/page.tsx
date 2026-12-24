@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useDropzone } from 'react-dropzone'
 import { useSession } from '@/hooks/useSession'
@@ -30,6 +31,7 @@ import { importSettingsSchema, type ImportSettingsValues, type ProductFormValues
 import { formatGHS, formatNumber, cn, downloadBlob, getDefaultReportMonth, reportMonthToRange, weekStartToReportMonth, formatReportMonth } from '@/lib/utils'
 import { formatSupermarketLabel } from '@/lib/supermarket-display'
 import { getSupermarketChainNames, supermarketsInChain } from '@/lib/supermarket-chains'
+import { alreadyImportedMonthMessage } from '@/lib/sales-import-coverage'
 import {
   saveSalesImportDraft,
   loadSalesImportDraft,
@@ -81,6 +83,16 @@ export default function SalesImportPage() {
   const [manualProductLinks, setManualProductLinks] = useState<Record<string, string>>({})
   const [matchProducts, setMatchProducts] = useState<ProductLookup[]>([])
   const [changeLinkKeys, setChangeLinkKeys] = useState<Set<string>>(new Set())
+  const [coverage, setCoverage] = useState<{
+    last_report_month: string | null
+    last_period_label: string | null
+    imported_months: Array<{ report_month: string; row_count: number; total_sales: number }>
+    suggested_report_month: string
+  } | null>(null)
+  const [coverageError, setCoverageError] = useState<string | null>(null)
+  const [importedChainLabel, setImportedChainLabel] = useState('')
+  const [importedPeriodLabel, setImportedPeriodLabel] = useState('')
+  const monthLockedRef = useRef(false)
 
   const defaultReportMonth = getDefaultReportMonth()
 
@@ -105,10 +117,50 @@ export default function SalesImportPage() {
     [supermarkets, reportingChain]
   )
 
+  const usesBranchMatching = !!preview?.uses_branch_matching
+  const coverageScoped = usesBranchMatching || !!supermarketId?.trim()
+
+  const existingImportedMonth = useMemo(() => {
+    if (!coverage || !reportMonth) return null
+    return coverage.imported_months.find((m) => m.report_month === reportMonth) ?? null
+  }, [coverage, reportMonth])
+
+  const monthAlreadyImported = coverageScoped && !!existingImportedMonth
+
   useEffect(() => {
     supermarketService.getAll().then(setSupermarkets)
     vendorService.getAll().then(setVendors)
   }, [])
+
+  useEffect(() => {
+    if (step !== 'preview' || !reportingChain?.trim()) {
+      setCoverage(null)
+      setCoverageError(null)
+      return
+    }
+    let cancelled = false
+    setCoverageError(null)
+    salesService
+      .getImportCoverage({
+        chain: reportingChain,
+        supermarket_id: usesBranchMatching ? undefined : supermarketId || undefined,
+      })
+      .then((data) => {
+        if (cancelled) return
+        setCoverage(data)
+        if (!monthLockedRef.current && data.suggested_report_month) {
+          setValue('report_month', data.suggested_report_month)
+        }
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setCoverage(null)
+        setCoverageError(e instanceof Error ? e.message : 'Could not load the last imported month')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [step, reportingChain, supermarketId, usesBranchMatching, setValue])
 
   useEffect(() => {
     if (!sessionLoading && role === 'vendor') {
@@ -136,6 +188,7 @@ export default function SalesImportPage() {
         const restoredMonth =
           legacy.report_month ??
           (legacy.week_start ? weekStartToReportMonth(legacy.week_start) : defaultReportMonth)
+        monthLockedRef.current = true
         reset({
           reporting_supermarket_name: legacy.reporting_supermarket_name ?? '',
           supermarket_id: legacy.supermarket_id ?? '',
@@ -261,6 +314,23 @@ export default function SalesImportPage() {
       return
     }
 
+    const existingMonth = coverage?.imported_months.find((m) => m.report_month === data.report_month)
+    const coverageScoped = usesBranch || !!data.supermarket_id?.trim()
+    if (coverageScoped && existingMonth) {
+      const outlet = !usesBranch
+        ? outletsInChain.find((s) => s.id === data.supermarket_id)
+        : null
+      setError(
+        alreadyImportedMonthMessage({
+          chainName: data.reporting_supermarket_name,
+          reportMonth: data.report_month,
+          outletLabel: outlet ? formatSupermarketLabel(outlet) : data.reporting_supermarket_name,
+          rowCount: existingMonth.row_count,
+        })
+      )
+      return
+    }
+
     const importableRows = preview.rows.filter((r) => isRowReadyToImport(r, usesBranch))
     if (importableRows.length !== preview.rows.length) {
       const blocked = preview.rows.length - importableRows.length
@@ -291,6 +361,8 @@ export default function SalesImportPage() {
       await salesService.bulkInsert(inserts)
       clearSalesImportDraft()
       setImportedCount(importableRows.length)
+      setImportedChainLabel(data.reporting_supermarket_name)
+      setImportedPeriodLabel(formatReportMonth(data.report_month))
       setStep('done')
       setResumedSession(false)
     } catch (e: unknown) {
@@ -307,6 +379,11 @@ export default function SalesImportPage() {
     setFileName('')
     setError(null)
     setImportedCount(0)
+    setImportedChainLabel('')
+    setImportedPeriodLabel('')
+    setCoverage(null)
+    setCoverageError(null)
+    monthLockedRef.current = false
     setPreviewPage(1)
     setResumedSession(false)
     setProductModalOpen(false)
@@ -514,9 +591,17 @@ export default function SalesImportPage() {
       <PageToast message={toast?.message ?? null} type={toast?.type} onDismiss={dismissToast} />
 
       {/* Header */}
-      <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">Import Sales</h1>
-        <p className="text-slate-500 text-sm mt-0.5">Upload monthly supermarket sales reports from Excel</p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-slate-900">Import Sales</h1>
+          <p className="text-slate-500 text-sm mt-0.5">Upload monthly supermarket sales reports from Excel</p>
+        </div>
+        <Link
+          href="/dashboard/data-management/import-history"
+          className="btn-secondary text-sm shrink-0"
+        >
+          Sales Import History
+        </Link>
       </div>
 
       {step === 'preview' && fileName && (
@@ -684,7 +769,11 @@ export default function SalesImportPage() {
                   Reporting supermarket <span className="text-red-500">*</span>
                 </label>
                 <select
-                  {...register('reporting_supermarket_name')}
+                  {...register('reporting_supermarket_name', {
+                    onChange: () => {
+                      monthLockedRef.current = false
+                    },
+                  })}
                   className="form-input text-sm appearance-none"
                 >
                   <option value="">Select supermarket chain...</option>
@@ -700,7 +789,20 @@ export default function SalesImportPage() {
                 <label className="text-xs font-medium text-slate-600 mb-1.5 block">
                   Report month <span className="text-red-500">*</span>
                 </label>
-                <input type="month" {...register('report_month')} className="form-input text-sm" />
+                <input
+                  type="month"
+                  {...(() => {
+                    const field = register('report_month')
+                    return {
+                      ...field,
+                      onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+                        monthLockedRef.current = true
+                        return field.onChange(e)
+                      },
+                    }
+                  })()}
+                  className="form-input text-sm"
+                />
                 {errors.report_month && (
                   <p className="mt-1 text-xs text-red-500">{errors.report_month.message}</p>
                 )}
@@ -742,6 +844,39 @@ export default function SalesImportPage() {
                   <span className="text-amber-700 font-medium"> Select the reporting supermarket above to match branches.</span>
                 )}
               </p>
+            )}
+            {reportingChain && (
+              <div className="mt-4 space-y-2">
+                {coverageError && (
+                  <p className="text-xs text-amber-700">{coverageError}</p>
+                )}
+                {coverage && (
+                  <p className="text-sm text-slate-600">
+                    {coverage.last_period_label
+                      ? <>Last imported for <strong>{reportingChain}</strong>: <strong>{coverage.last_period_label}</strong>.</>
+                      : <>No sales imported yet for <strong>{reportingChain}</strong>.</>}
+                    {coverage.suggested_report_month && (
+                      <> Next month to import: <strong>{formatReportMonth(coverage.suggested_report_month)}</strong>.</>
+                    )}
+                  </p>
+                )}
+                {monthAlreadyImported && existingImportedMonth && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+                    {alreadyImportedMonthMessage({
+                      chainName: reportingChain,
+                      reportMonth,
+                      outletLabel: !usesBranchMatching && supermarketId
+                        ? formatSupermarketLabel(outletsInChain.find((s) => s.id === supermarketId) ?? { name: reportingChain, branch: null })
+                        : reportingChain,
+                      rowCount: existingImportedMonth.row_count,
+                    })}
+                    {' '}
+                    <Link href="/dashboard/data-management/import-history" className="font-semibold underline">
+                      Open Sales Import History
+                    </Link>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
@@ -1019,7 +1154,7 @@ export default function SalesImportPage() {
             </button>
             <button
               type="submit"
-              disabled={importing || !allRowsReady}
+              disabled={importing || !allRowsReady || monthAlreadyImported}
               className="flex-1 px-5 py-2.5 rounded-lg bg-brand-600 text-white text-sm font-semibold hover:bg-brand-700 transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {importing ? (
@@ -1043,7 +1178,16 @@ export default function SalesImportPage() {
           </div>
           <h2 className="font-display text-2xl font-bold text-slate-900 mb-2">Import Successful!</h2>
           <p className="text-slate-500 mb-8">
-            {importedCount} sale records have been saved to the database.
+            {importedCount} sale records have been saved to the database
+            {importedChainLabel && importedPeriodLabel
+              ? ` for ${importedChainLabel}, ${importedPeriodLabel}`
+              : ''}
+            .
+          </p>
+          <p className="text-sm text-slate-500 mb-8">
+            <Link href="/dashboard/data-management/import-history" className="text-brand-700 hover:underline">
+              View Sales Import History
+            </Link>
           </p>
           <div className="flex justify-center gap-3">
             <button
